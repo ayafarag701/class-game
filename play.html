@@ -112,7 +112,7 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
 </main>
 
 <script type="module">
-import {db, COL, doc, getDoc, collection, runTransaction, onSnapshot} from "./firebase.js";
+import {db, COL, doc, getDoc, collection, query, where, runTransaction, onSnapshot} from "./firebase.js";
 const DAILY_CAP = 30;          // max points a student can earn from the game per day
 const SCORE_PER_POINT = 40;    // game score needed for 1 point
 
@@ -167,8 +167,11 @@ $("go").onclick = async () => {
     if (!snap.exists()) { $("err").textContent = "PIN not found. Check it with your teacher."; return; }
     me = pin; mine = snap.data(); $("err").textContent = ""; $("pin").value = "";
     if (unsub) unsub();
-    unsub = onSnapshot(collection(db, COL), qs => {
-      all = qs.docs.filter(d => d.id.startsWith("s_")).map(d => ({id: d.id, ...d.data()}));
+    const src = mine.cls ? query(collection(db, COL), where("cls", "==", mine.cls)) : ref;
+    unsub = onSnapshot(src, qs => {
+      all = qs.docs
+        ? qs.docs.filter(d => d.id.startsWith("s_")).map(d => ({id: d.id, ...d.data()}))
+        : (qs.exists() ? [{id: qs.id, ...qs.data()}] : []);
       const m = all.find(x => x.pin === me); if (m) mine = m;
       paintHome();
     });

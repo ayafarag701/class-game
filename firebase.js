@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTransaction, writeBatch }
+import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTransaction, writeBatch, query, where }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 const app = initializeApp({
@@ -13,4 +13,4 @@ const app = initializeApp({
 
 export const db = getFirestore(app);
 export const COL = "classes"; // every document lives in this one collection
-export { doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTransaction, writeBatch };
+export { doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTransaction, writeBatch, query, where };
