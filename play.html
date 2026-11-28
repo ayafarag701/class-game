@@ -26,6 +26,17 @@ input:focus-visible,button:focus-visible{outline:3px solid var(--brand);outline-
 .small{color:var(--mute);font-size:14px}
 canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);border-radius:10px;touch-action:none}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.games{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.gbtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:16px;border-radius:16px;text-align:left;font-size:18px;box-shadow:0 6px 0 rgba(36,20,63,.25);transition:transform .08s,box-shadow .08s}
+.gbtn:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(36,20,63,.25)}
+.gbtn span{font-size:30px;line-height:1.1}.gbtn small{font-weight:500;opacity:.85}
+.g-run{background:linear-gradient(135deg,#5b2bd6,#8b5cf6);color:#fff}
+.g-snake{background:linear-gradient(135deg,#ffc83d,#ffdf7a);color:#24143f}
+#sk{max-width:420px;margin:12px auto 0;border-radius:16px;background:#f7f2ff;box-shadow:0 8px 24px rgba(91,43,214,.25)}
+.dpad{display:grid;grid-template-columns:repeat(3,58px);grid-template-areas:". u ." "l . r" ". d .";gap:8px;justify-content:center;margin-top:14px}
+.dpad button{padding:0;height:52px;font-size:20px;border-radius:14px}
+.dpad .u{grid-area:u}.dpad .l{grid-area:l}.dpad .r{grid-area:r}.dpad .d{grid-area:d}
+@media (hover:hover){.dpad{display:none}}
 </style>
 </head>
 <body>
@@ -48,8 +59,13 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
     <div class="bar"><i id="prog"></i></div>
     <p class="small" id="next"></p>
     <p class="small" id="daily"></p>
+    <p id="winnerLine" style="font-weight:700;margin:8px 0 0"></p>
+    <p class="small" id="rank"></p>
+    <div class="games">
+      <button class="gbtn g-run" id="play"><span>🦖</span>Runner<small>Jump and duck</small></button>
+      <button class="gbtn g-snake" id="playSnake"><span>🐍</span>Snake<small>Eat and grow</small></button>
+    </div>
     <div class="row">
-      <button id="play">Play</button>
       <button class="ghost" id="logout">Log out</button>
     </div>
   </section>
@@ -69,20 +85,43 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
       </div>
     </div>
   </section>
+  <section id="snake" class="card hide">
+    <div class="stats" style="justify-content:space-between">
+      <span>Score: <strong id="sScore">0</strong></span>
+      <span class="small">Arrows, swipe or buttons</span>
+    </div>
+    <canvas id="sk" width="360" height="360"></canvas>
+    <div class="dpad">
+      <button class="u" data-d="0,-1" aria-label="Up">▲</button>
+      <button class="l" data-d="-1,0" aria-label="Left">◀</button>
+      <button class="r" data-d="1,0" aria-label="Right">▶</button>
+      <button class="d" data-d="0,1" aria-label="Down">▼</button>
+    </div>
+    <div id="sOver" class="hide">
+      <p style="font-size:20px;font-weight:800;margin:12px 0 4px">Game over</p>
+      <p id="sResult" style="margin:0"></p>
+      <div class="row">
+        <button id="sAgain">Play again</button>
+        <button class="ghost" id="sBack">Back</button>
+      </div>
+    </div>
+  </section>
 </main>
 
 <script type="module">
-import {db, COL, doc, getDoc, runTransaction, onSnapshot} from "./firebase.js";
+import {db, COL, doc, getDoc, collection, runTransaction, onSnapshot} from "./firebase.js";
 const DAILY_CAP = 30;          // max points a student can earn from the game per day
 const SCORE_PER_POINT = 40;    // game score needed for 1 point
 
 const $ = id => document.getElementById(id);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString("en-CA");
+const dayPts = s => (s && s.day && s.day.d === today()) ? s.day.p : 0;
+let all = [];
 let me = null, mine = null, perLevel = 20, unsub = null;
 const level = p => Math.max(1, Math.floor(Math.max(0, p) / perLevel) + 1);
 const earnedToday = s => (s && s.daily && s.daily.d === today()) ? s.daily.e : 0;
 
-function show(id) { ["login", "home", "game"].forEach(x => $(x).classList.toggle("hide", x !== id)); }
+function show(id) { ["login", "home", "game", "snake"].forEach(x => $(x).classList.toggle("hide", x !== id)); }
 
 onSnapshot(doc(db, COL, "cfg"), s => { if (s.exists() && s.data().perLevel) perLevel = s.data().perLevel; paintHome(); });
 
@@ -96,6 +135,12 @@ function paintHome() {
   $("prog").style.width = (into / perLevel * 100) + "%";
   $("next").textContent = (perLevel - into) + " points to the next level";
   $("daily").textContent = "Game points today: " + earnedToday(mine) + " / " + DAILY_CAP;
+  const cn = mine.cls || "Unassigned";
+  const mates = all.filter(x => (x.cls || "Unassigned") === cn)
+    .sort((a, b) => dayPts(b) - dayPts(a) || (b.points || 0) - (a.points || 0));
+  const k = mates.findIndex(x => x.pin === me) + 1, w = mates[0];
+  $("winnerLine").textContent = w && dayPts(w) > 0 ? "👑 Today's winner in " + cn + ": " + w.name + " (+" + dayPts(w) + ")" : "No winner yet today. Be the first!";
+  $("rank").textContent = k ? "Today: " + (dayPts(mine) >= 0 ? "+" : "") + dayPts(mine) + " points · Rank " + k + " of " + mates.length + " in " + cn : "";
 }
 function renderHome() { paintHome(); show("home"); }
 
@@ -108,13 +153,18 @@ $("go").onclick = async () => {
     if (!snap.exists()) { $("err").textContent = "PIN not found. Check it with your teacher."; return; }
     me = pin; mine = snap.data(); $("err").textContent = ""; $("pin").value = "";
     if (unsub) unsub();
-    unsub = onSnapshot(ref, s => { if (s.exists()) { mine = s.data(); paintHome(); } });
+    unsub = onSnapshot(collection(db, COL), qs => {
+      all = qs.docs.filter(d => d.id.startsWith("s_")).map(d => ({id: d.id, ...d.data()}));
+      const m = all.find(x => x.pin === me); if (m) mine = m;
+      paintHome();
+    });
     renderHome();
   } catch (e) { $("err").textContent = "Connection problem. Try again."; }
 };
 $("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
 $("logout").onclick = () => { if (unsub) unsub(); me = mine = null; show("login"); };
 $("play").onclick = startGame;
+$("playSnake").onclick = startSnake;
 $("again").onclick = startGame;
 $("back").onclick = renderHome;
 
@@ -204,22 +254,96 @@ function draw(p) {
   });
 }
 
-async function finish(score) {
+async function finish(score, game = "runner", rid = "result", oid = "over") {
   let earned = 0, capped = false;
   try {
     await runTransaction(db, async tx => {
       const ref = doc(db, COL, "s_" + me), s = (await tx.get(ref)).data();
       const used = earnedToday(s);
       earned = Math.max(0, Math.min(Math.floor(score / SCORE_PER_POINT), DAILY_CAP - used));
-      tx.update(ref, {points: (s.points || 0) + earned, daily: {d: today(), e: used + earned}, best: Math.max(s.best || 0, score)});
+      tx.update(ref, {points: (s.points || 0) + earned, daily: {d: today(), e: used + earned}, day: {d: today(), p: dayPts(s) + earned}, ["best_" + game]: Math.max(s["best_" + game] || 0, score)});
       capped = used + earned >= DAILY_CAP;
     });
-    $("result").textContent = "Score " + score + ". You earned " + earned + " points." + (capped ? " Daily limit reached." : "");
+    $(rid).textContent = "Score " + score + ". You earned " + earned + " points." + (capped ? " Daily limit reached." : "");
   } catch (e) {
-    $("result").textContent = "Score " + score + ". Could not save your points (connection problem).";
+    $(rid).textContent = "Score " + score + ". Could not save your points (connection problem).";
   }
-  $("over").classList.remove("hide");
+  $(oid).classList.remove("hide");
 }
+
+// ---- Snake ----
+const sk = $("sk"), sx = sk.getContext("2d");
+const N = 18, C = 20;
+let sn = null, stimer = 0;
+
+function startSnake() {
+  show("snake");
+  $("sOver").classList.add("hide");
+  sn = {body: [{x: 8, y: 9}, {x: 7, y: 9}, {x: 6, y: 9}], dir: {x: 1, y: 0}, q: [], food: null, apples: 0, over: false, started: false};
+  placeFood(); $("sScore").textContent = 0;
+  clearTimeout(stimer); sdraw();
+}
+function placeFood() {
+  let f;
+  do { f = {x: Math.floor(Math.random() * N), y: Math.floor(Math.random() * N)}; }
+  while (sn.body.some(b => b.x === f.x && b.y === f.y));
+  sn.food = f;
+}
+function turn(dx, dy) {
+  if (!sn || sn.over) return;
+  const last = sn.q.length ? sn.q[sn.q.length - 1] : sn.dir;
+  if (dx === -last.x && dy === -last.y) return;
+  if (sn.q.length < 2) sn.q.push({x: dx, y: dy});
+  if (!sn.started) { sn.started = true; stimer = setTimeout(stick, 150); }
+}
+function stick() {
+  if (sn.over) return;
+  if (sn.q.length) sn.dir = sn.q.shift();
+  const h = {x: sn.body[0].x + sn.dir.x, y: sn.body[0].y + sn.dir.y};
+  const eat = h.x === sn.food.x && h.y === sn.food.y;
+  const body = eat ? sn.body : sn.body.slice(0, -1);
+  if (h.x < 0 || h.y < 0 || h.x >= N || h.y >= N || body.some(b => b.x === h.x && b.y === h.y)) {
+    sn.over = true; sdraw(); finish(sn.apples * 10, "snake", "sResult", "sOver"); return;
+  }
+  sn.body.unshift(h);
+  if (eat) { sn.apples++; $("sScore").textContent = sn.apples * 10; placeFood(); } else sn.body.pop();
+  sdraw();
+  stimer = setTimeout(stick, Math.max(75, 150 - sn.apples * 4));
+}
+function rr(x, y, w, h, r) { sx.beginPath(); if (sx.roundRect) sx.roundRect(x, y, w, h, r); else sx.rect(x, y, w, h); sx.fill(); }
+function sdraw() {
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { sx.fillStyle = (x + y) % 2 ? "#efe7ff" : "#f7f2ff"; sx.fillRect(x * C, y * C, C, C); }
+  const f = sn.food;
+  sx.shadowColor = "#ffc83d"; sx.shadowBlur = 14; sx.fillStyle = "#ffc83d";
+  sx.beginPath(); sx.arc(f.x * C + C / 2, f.y * C + C / 2, 7, 0, 7); sx.fill(); sx.shadowBlur = 0;
+  sn.body.forEach((b, i) => { sx.fillStyle = "hsl(262 70% " + (36 + (i / sn.body.length) * 24) + "%)"; rr(b.x * C + 1, b.y * C + 1, C - 2, C - 2, i ? 6 : 9); });
+  const h = sn.body[0], d = sn.dir, cx = h.x * C + C / 2 + d.x * 3, cy = h.y * C + C / 2 + d.y * 3;
+  [-1, 1].forEach(k => {
+    const ex = cx + -d.y * 4 * k, ey = cy + d.x * 4 * k;
+    sx.fillStyle = "#fff"; sx.beginPath(); sx.arc(ex, ey, 2.8, 0, 7); sx.fill();
+    sx.fillStyle = "#24143f"; sx.beginPath(); sx.arc(ex + d.x, ey + d.y, 1.3, 0, 7); sx.fill();
+  });
+  if (!sn.started && !sn.over) {
+    sx.fillStyle = "rgba(36,20,63,.8)"; sx.font = "700 15px system-ui, sans-serif"; sx.textAlign = "center";
+    sx.fillText("Press an arrow or swipe to start", 180, 30);
+  }
+}
+document.addEventListener("keydown", e => {
+  if (!sn || $("snake").classList.contains("hide")) return;
+  const m = {ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1], ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0]}[e.code];
+  if (m) { e.preventDefault(); turn(m[0], m[1]); }
+});
+let t0 = null;
+sk.addEventListener("pointerdown", e => t0 = {x: e.clientX, y: e.clientY});
+sk.addEventListener("pointerup", e => {
+  if (!t0) return;
+  const dx = e.clientX - t0.x, dy = e.clientY - t0.y; t0 = null;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) return;
+  if (Math.abs(dx) > Math.abs(dy)) turn(Math.sign(dx), 0); else turn(0, Math.sign(dy));
+});
+document.querySelectorAll(".dpad button").forEach(b => b.onclick = () => { const [x, y] = b.dataset.d.split(",").map(Number); turn(x, y); });
+$("sAgain").onclick = startSnake;
+$("sBack").onclick = renderHome;
 
 show("login");
 </script>

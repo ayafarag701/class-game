@@ -36,6 +36,8 @@ th{color:var(--mute);font-weight:600;font-size:14px}
 .empty{color:var(--mute);text-align:center;padding:24px}
 .small{font-size:13px;color:var(--mute)}
 @media (max-width:640px){.hide-s{display:none}}
+.winner{background:linear-gradient(135deg,#ffc83d,#ffdf7a);color:#24143f;border-radius:12px;padding:10px 14px;margin-bottom:12px;font-weight:700}
+select{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
 </style>
 </head>
 <body>
@@ -58,6 +60,13 @@ th{color:var(--mute);font-weight:600;font-size:14px}
 
   <section class="panel">
     <h2>Students</h2>
+    <div class="row" style="margin-bottom:12px">
+      <label class="small" for="clsSel">Class:</label>
+      <select id="clsSel"></select>
+      <input id="clsName" placeholder="New class (e.g. 7A)" style="width:170px">
+      <button class="ghost" id="addClass">Add class</button>
+    </div>
+    <div class="winner" id="winner"></div>
     <div class="row" style="margin-bottom:12px">
       <input id="stName" placeholder="Student name">
       <input id="stPin" placeholder="PIN (4 digits)" inputmode="numeric" maxlength="4" style="width:140px">
@@ -88,6 +97,7 @@ import {db, COL, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTran
 
 const defaults = {
   perLevel: 20,
+  classes: [],
   rules: [
     {id: 1, name: "Correct answer", pts: 10},
     {id: 2, name: "Participation", pts: 5},
@@ -106,6 +116,14 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const level = p => Math.max(1, Math.floor(Math.max(0, p) / cfg.perLevel) + 1);
 const fmt = n => (n > 0 ? "+" : "") + n;
+const today = () => new Date().toLocaleDateString("en-CA");
+const dayPts = s => (s.day && s.day.d === today()) ? s.day.p : 0;
+const clsOf = s => s.cls || "Unassigned";
+let selectedClass = "";
+try { selectedClass = localStorage.getItem("selClass") || ""; } catch (e) {}
+const classList = () => [...new Set([...(cfg.classes || []), ...students.map(clsOf)])];
+const ranked = () => students.filter(s => clsOf(s) === selectedClass)
+  .sort((a, b) => dayPts(b) - dayPts(a) || (b.points || 0) - (a.points || 0));
 
 onSnapshot(cfgRef, snap => {
   if (snap.exists()) cfg = Object.assign({}, defaults, snap.data()); else setDoc(cfgRef, cfg);
@@ -124,20 +142,30 @@ function renderRules() {
   $("sel").innerHTML = r ? `Selected rule: <strong>${esc(r.name)} (${fmt(r.pts)})</strong>` : "Selected rule: <strong>none</strong>";
 }
 
+function renderClasses() {
+  const list = classList();
+  if (!list.includes(selectedClass)) selectedClass = list[0] || "";
+  $("clsSel").innerHTML = list.map(c => `<option value="${esc(c)}"${c === selectedClass ? " selected" : ""}>${esc(c)}</option>`).join("") || "<option>No classes yet</option>";
+  const top = ranked()[0];
+  $("winner").innerHTML = top && dayPts(top) > 0
+    ? `👑 Today's winner in ${esc(selectedClass)}: <strong>${esc(top.name)}</strong> (${fmt(dayPts(top))} today)`
+    : `No winner yet today in ${esc(selectedClass || "this class")}. Give points to start!`;
+}
+
 function renderStudents() {
-  if (!students.length) { $("tableWrap").innerHTML = '<div class="empty">Add your first student above.</div>'; return; }
+  const list = ranked();
+  if (!list.length) { $("tableWrap").innerHTML = '<div class="empty">No students in this class yet.</div>'; return; }
   const sel = cfg.rules.find(r => r.id === selectedRule);
   const cls = sel && sel.pts < 0 ? "down" : "up";
-  const sorted = [...students].sort((a, b) => (b.points || 0) - (a.points || 0));
-  $("tableWrap").innerHTML = `<table><thead><tr><th>Name</th><th>PIN</th><th>Points</th><th>Level</th><th class="hide-s">Progress</th><th>Action</th></tr></thead><tbody>` +
-    sorted.map(s => {
-      const p = s.points || 0, prog = (Math.max(0, p) % cfg.perLevel) / cfg.perLevel * 100;
-      return `<tr><td>${esc(s.name)}</td><td class="small">${esc(s.pin)}</td><td class="pts">${p}</td><td><span class="lvl">${level(p)}</span></td><td class="hide-s"><div class="bar"><i style="width:${prog}%"></i></div></td><td><div class="row"><button data-apply="${s.id}" class="${cls}">Apply</button><button class="ghost" data-rm="${s.id}" aria-label="Remove student">×</button></div></td></tr>`;
+  $("tableWrap").innerHTML = `<table><thead><tr><th>Name</th><th>PIN</th><th>Today</th><th>Points</th><th>Level</th><th class="hide-s">Progress</th><th>Action</th></tr></thead><tbody>` +
+    list.map((s, i) => {
+      const p = s.points || 0, prog = (Math.max(0, p) % cfg.perLevel) / cfg.perLevel * 100, d = dayPts(s);
+      return `<tr><td>${i === 0 && d > 0 ? "👑 " : ""}${esc(s.name)}</td><td class="small">${esc(s.pin)}</td><td class="${d > 0 ? "pos" : d < 0 ? "neg" : "small"}"><b>${fmt(d)}</b></td><td class="pts">${p}</td><td><span class="lvl">${level(p)}</span></td><td class="hide-s"><div class="bar"><i style="width:${prog}%"></i></div></td><td><div class="row"><button data-apply="${s.id}" class="${cls}">Apply</button><button class="ghost" data-rm="${s.id}" aria-label="Remove student">×</button></div></td></tr>`;
     }).join("") + "</tbody></table>";
 }
 
 function render() {
-  renderRules(); renderStudents();
+  renderRules(); renderClasses(); renderStudents();
   if (document.activeElement !== $("perLevel")) $("perLevel").value = cfg.perLevel;
 }
 
@@ -151,11 +179,12 @@ $("addRule").onclick = () => {
 $("addStudent").onclick = async () => {
   const name = $("stName").value.trim(), pin = $("stPin").value.trim();
   if (!name) { alert("Enter the student's name."); return; }
+  if (!selectedClass) { alert("Add a class first."); return; }
   if (!/^\d{4}$/.test(pin)) { alert("The PIN must be 4 digits."); return; }
   try {
     const ref = doc(db, COL, "s_" + pin);
     if ((await getDoc(ref)).exists()) { alert("This PIN is already used by another student."); return; }
-    await setDoc(ref, {name, pin, points: 0});
+    await setDoc(ref, {name, pin, points: 0, cls: selectedClass, day: {d: "", p: 0}});
     $("stName").value = ""; $("stPin").value = "";
   } catch (e) { alert("Could not save. Check your connection and the Firestore rules."); }
 };
@@ -163,11 +192,12 @@ $("addStudent").onclick = async () => {
 $("bulkAdd").onclick = async () => {
   const names = $("bulk").value.split("\n").map(x => x.trim()).filter(Boolean);
   if (!names.length) { alert("Paste at least one name."); return; }
+  if (!selectedClass) { alert("Add a class first."); return; }
   const used = new Set(students.map(s => s.pin));
   const batch = writeBatch(db);
   names.forEach(name => {
     let pin; do { pin = String(Math.floor(1000 + Math.random() * 9000)); } while (used.has(pin));
-    used.add(pin); batch.set(doc(db, COL, "s_" + pin), {name, pin, points: 0});
+    used.add(pin); batch.set(doc(db, COL, "s_" + pin), {name, pin, points: 0, cls: selectedClass, day: {d: "", p: 0}});
   });
   try { await batch.commit(); $("bulk").value = ""; alert(names.length + " students added. Download the PIN list to share the PINs."); }
   catch (e) { alert("Could not save. Check your connection and the Firestore rules."); }
@@ -196,7 +226,8 @@ document.addEventListener("click", async e => {
     try {
       await runTransaction(db, async tx => {
         const cur = (await tx.get(ref)).data();
-        tx.update(ref, {points: Math.max(0, (cur.points || 0) + r.pts)});
+        const old = cur.points || 0, now = Math.max(0, old + r.pts);
+        tx.update(ref, {points: now, day: {d: today(), p: dayPts(cur) + (now - old)}});
       });
     } catch (err) { alert("Could not update. Check your connection."); }
   }
@@ -207,9 +238,17 @@ $("perLevel").onchange = e => { const v = parseInt(e.target.value, 10); if (v >=
 $("resetPts").onclick = async () => {
   if (!confirm("Reset points for all students?")) return;
   const batch = writeBatch(db);
-  students.forEach(s => batch.update(doc(db, COL, s.id), {points: 0, daily: {d: "", e: 0}}));
+  students.forEach(s => batch.update(doc(db, COL, s.id), {points: 0, daily: {d: "", e: 0}, day: {d: "", p: 0}}));
   await batch.commit();
 };
+$("addClass").onclick = () => {
+  const name = $("clsName").value.trim();
+  if (!name) { alert("Enter a class name."); return; }
+  if (!classList().includes(name)) { cfg.classes = [...(cfg.classes || []), name]; saveCfg(); }
+  selectedClass = name; try { localStorage.setItem("selClass", name); } catch (e) {}
+  $("clsName").value = ""; render();
+};
+$("clsSel").onchange = e => { selectedClass = e.target.value; try { localStorage.setItem("selClass", selectedClass); } catch (err) {} render(); };
 render();
 </script>
 </body>
