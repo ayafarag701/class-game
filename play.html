@@ -42,6 +42,17 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
 #fbCv{max-width:520px;margin:12px auto 0;border:0;border-radius:16px;background:#1a0f33;box-shadow:0 8px 24px rgba(91,43,214,.3)}
 .dot{display:inline-block;width:16px;height:16px;border-radius:50%;border:2px solid var(--line);margin-left:5px;vertical-align:middle}
 .dot.g{background:var(--up);border-color:var(--up)}.dot.x{background:#d64545;border-color:#d64545}
+.g-c4{background:linear-gradient(135deg,#ff5fa2,#ff8fc2);color:#fff}
+#c4Board{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;background:#2a1458;border:3px solid #5b2bd6;border-radius:18px;padding:10px;max-width:420px;margin:12px auto;box-shadow:0 8px 24px rgba(91,43,214,.3)}
+.c4cell{aspect-ratio:1;border-radius:50%;background:#140a2b;box-shadow:inset 0 3px 6px rgba(0,0,0,.6);cursor:pointer;position:relative}
+.c4d{position:absolute;inset:3px;border-radius:50%}
+.c4d.p1{background:radial-gradient(circle at 35% 30%,#ffe9a8,#ffc83d 55%,#e6a800)}
+.c4d.p2{background:radial-gradient(circle at 35% 30%,#d8c8ff,#8b5cf6 55%,#5b2bd6)}
+.c4d.drop{animation:c4drop .45s cubic-bezier(.3,1.3,.5,1)}
+.c4d.win{animation:c4win .7s infinite alternate;box-shadow:0 0 0 3px #fff,0 0 14px 4px #fff}
+@keyframes c4drop{from{transform:translateY(calc(var(--r) * -112% - 130%))}to{transform:none}}
+@keyframes c4win{to{transform:scale(1.12)}}
+.pl1{color:#e6a800;font-weight:700}.pl2{color:#8b5cf6;font-weight:700}
 </style>
 </head>
 <body>
@@ -71,6 +82,7 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
     <div class="games">
       <button class="gbtn g-run" id="play"><span>🦖</span>Runner<small>Jump and duck</small></button>
       <button class="gbtn g-snake" id="playSnake"><span>🐍</span>Snake<small>Eat and grow</small></button>
+      <button class="gbtn g-c4" id="playC4"><span>🔴</span>Connect 4<small>Play with a friend</small></button>
       <button class="gbtn g-ball" id="playBall"><span>⚽</span>Penalties<small>Time your shot</small></button>
     </div>
     <div class="row">
@@ -119,7 +131,7 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
       <span>Goals: <strong id="fGoals">0</strong> / 5</span>
       <span id="fDots" aria-label="Shots"></span>
     </div>
-    <canvas id="fbCv" width="400" height="300"></canvas>
+    <canvas id="fbCv" width="800" height="600"></canvas>
     <div class="row"><button id="fShoot" style="flex:1">⚽ Shoot</button></div>
     <p class="small" style="margin:8px 0 0">Tap the field, press Space, or hit Shoot when the aim is on the goal. Each goal = 2 points.</p>
     <div id="fOver" class="hide">
@@ -131,10 +143,27 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
       </div>
     </div>
   </section>
+  <section id="c4" class="card hide">
+    <div id="c4Lobby">
+      <h2 style="margin:0 0 6px">Connect 4</h2>
+      <p class="small" style="margin:0 0 12px">2 players. Create a room and share the code, or join your friend's room. Win = 6 points, draw = 3, loss = 1.</p>
+      <div class="row"><button id="c4Create">Create room</button></div>
+      <p style="margin:16px 0 6px">Or join with a code:</p>
+      <div class="row"><input id="c4Code" maxlength="4" placeholder="CODE" autocomplete="off" style="width:150px;text-transform:uppercase"><button id="c4Join">Join</button></div>
+      <p class="err" id="c4Err"></p>
+      <button class="ghost" id="c4Back">Back</button>
+    </div>
+    <div id="c4Game" class="hide">
+      <div class="stats" style="justify-content:space-between"><span>Room: <strong id="c4Room"></strong></span><span id="c4Players"></span></div>
+      <div id="c4Board"></div>
+      <p id="c4Msg" style="font-weight:800;font-size:18px;text-align:center;margin:0 0 10px"></p>
+      <div class="row" style="justify-content:center"><button class="ghost" id="c4Leave">Leave</button></div>
+    </div>
+  </section>
 </main>
 
 <script type="module">
-import {db, COL, doc, getDoc, collection, query, where, runTransaction, onSnapshot} from "./firebase.js";
+import {db, COL, doc, getDoc, setDoc, deleteDoc, collection, query, where, runTransaction, onSnapshot} from "./firebase.js";
 const DAILY_CAP = 30;          // max points a student can earn from the game per day
 const SCORE_PER_POINT = 40;    // game score needed for 1 point
 
@@ -142,13 +171,14 @@ const $ = id => document.getElementById(id);
 const today = () => new Date().toLocaleDateString("en-CA");
 const dayPts = s => (s && s.day && s.day.d === today()) ? s.day.p : 0;
 let all = [], sessions = {}, maxPlays = 3;
+const esc = t => String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const playsUsed = s => (s && s.plays && s.plays.d === today()) ? s.plays.n : 0;
 const mmss = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
 let me = null, mine = null, perLevel = 20, unsub = null;
 const level = p => Math.max(1, Math.floor(Math.max(0, p) / perLevel) + 1);
 const earnedToday = s => (s && s.daily && s.daily.d === today()) ? s.daily.e : 0;
 
-function show(id) { ["login", "home", "game", "snake", "football"].forEach(x => $(x).classList.toggle("hide", x !== id)); }
+function show(id) { ["login", "home", "game", "snake", "football", "c4"].forEach(x => $(x).classList.toggle("hide", x !== id)); }
 
 onSnapshot(doc(db, COL, "cfg"), s => {
   if (s.exists()) { if (s.data().perLevel) perLevel = s.data().perLevel; if (s.data().maxPlays) maxPlays = s.data().maxPlays; }
@@ -171,7 +201,7 @@ function paintHome() {
   const left = Math.max(0, maxPlays - playsUsed(mine)), end = sessions[cn] || 0, open = end > Date.now();
   $("sess").textContent = open ? "🟢 Play time is open: " + mmss(end - Date.now()) + " left" : "🔒 Play time is closed. Wait for your teacher to press Start.";
   $("left").textContent = "Plays left today: " + left + " / " + maxPlays;
-  $("play").disabled = $("playSnake").disabled = $("playBall").disabled = !open || left <= 0;
+  $("play").disabled = $("playSnake").disabled = $("playBall").disabled = $("playC4").disabled = !open || left <= 0;
   const mates = all.filter(x => (x.cls || "Unassigned") === cn)
     .sort((a, b) => dayPts(b) - dayPts(a) || (b.points || 0) - (a.points || 0));
   const k = mates.findIndex(x => x.pin === me) + 1, w = mates[0];
@@ -202,9 +232,13 @@ $("go").onclick = async () => {
 };
 $("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
 $("logout").onclick = () => { if (unsub) unsub(); me = mine = null; show("login"); };
-async function begin(start) {
+function canPlay() {
   const cn = mine.cls || "Unassigned";
-  if (!((sessions[cn] || 0) > Date.now())) { alert("Play time is closed. Wait for your teacher to press Start."); renderHome(); return; }
+  if (!((sessions[cn] || 0) > Date.now())) { alert("Play time is closed. Wait for your teacher to press Start."); renderHome(); return false; }
+  if (playsUsed(mine) >= maxPlays) { alert("No plays left today. Come back tomorrow!"); renderHome(); return false; }
+  return true;
+}
+async function spend() {
   let ok = false;
   try {
     await runTransaction(db, async tx => {
@@ -213,12 +247,17 @@ async function begin(start) {
       tx.update(ref, {plays: {d: today(), n: used + 1}});
       ok = true;
     });
-  } catch (e) { alert("Connection problem. Try again."); return; }
-  if (ok) start(); else { alert("No plays left today. Come back tomorrow!"); renderHome(); }
+  } catch (e) { return false; }
+  return ok;
+}
+async function begin(start) {
+  if (!canPlay()) return;
+  if (await spend()) start(); else { alert("Could not start. Check your connection and try again."); renderHome(); }
 }
 $("play").onclick = () => begin(startGame);
 $("playSnake").onclick = () => begin(startSnake);
 $("playBall").onclick = () => begin(startFootball);
+$("playC4").onclick = () => { if (canPlay()) c4Lobby(); };
 $("again").onclick = () => begin(startGame);
 $("back").onclick = renderHome;
 
@@ -454,15 +493,18 @@ $("sBack").onclick = renderHome;
 
 // ---- Penalty shootout ----
 const fc = $("fbCv"), fx = fc.getContext("2d");
-const FW = 400, GL = 100, GR = 300, GT = 108, GB = 188;
+const FW = 400, GL = 100, GR = 300, GT = 108, GB = 188;   // logical size 400x300, drawn at 2x
+const SHIRTS = ["#ffc83d", "#fff", "#c4aef5", "#8b5cf6", "#ff9ec9", "#43c996"], SKINS = ["#f1c27d", "#e0ac69", "#c68642", "#8d5524", "#ffdbac"];
+const crowd = Array.from({length: 190}, () => ({x: 4 + Math.random() * 392, y: 30 + Math.random() * 56, c: SHIRTS[Math.floor(Math.random() * 6)], k: SKINS[Math.floor(Math.random() * 5)], ph: Math.random() * 6.28})).sort((a, b) => a.y - b.y);
+const STRIPES = [104, 118, 133, 150, 169, 190, 214, 244, 300];
 let fb = null, fraf = 0;
-const crowd = Array.from({length: 150}, (_, i) => ({x: Math.random() * FW, y: 28 + Math.random() * 64, c: ["#ffc83d", "#fff", "#c4aef5", "#8b5cf6", "#ff9ec9"][i % 5]}));
 
 function startFootball() {
   show("football");
   $("fOver").classList.add("hide");
-  fb = {shot: 0, goals: 0, res: [], phase: "aim", t: 0, aimT: 0, spin: 0, msgT: 0, outcome: "", ball: null, target: null,
-        cross: {x: 200, y: 150}, keeper: {x: 200, y: 160, tx: 200, ty: 160, ang: 0}, last: performance.now()};
+  fb = {shot: 0, goals: 0, res: [], phase: "aim", t: 0, aimT: 0, spin: 0, msgT: 0, outcome: "", ball: null, target: null, clock: 0,
+        cheer: 0, shake: 0, flash: 0, ripple: null, parts: [], trail: [], doneT: 0, finished: false,
+        cross: {x: 200, y: 150}, keeper: {x: 200, y: 160, tx: 200, ty: 160, ang: 0, prog: 0}, last: performance.now()};
   $("fGoals").textContent = 0; updateDots();
   cancelAnimationFrame(fraf); fraf = requestAnimationFrame(floop);
 }
@@ -481,10 +523,17 @@ function shoot() {
   const post = !outside && (tx < GL + 5 || tx > GR - 5 || ty < GT + 5);
   const saved = !outside && !post && Math.hypot(tx - kz.x, ty - kz.y) < 38;
   fb.outcome = outside ? "MISS!" : post ? "POST!" : saved ? "SAVED!" : "GOAL!";
-  fb.target = {x: tx, y: ty}; fb.phase = "fly"; fb.t = 0;
+  fb.target = {x: tx, y: ty}; fb.phase = "fly"; fb.t = 0; fb.trail = [];
+}
+function burst(x, y, n, colors, up) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * 6.283, v = 1.2 + Math.random() * 3.6;
+    fb.parts.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - up, rot: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4, w: 3 + Math.random() * 3, h: 2 + Math.random() * 3, c: colors[i % colors.length], life: 900 + Math.random() * 700});
+  }
 }
 function floop(now) {
   const dt = Math.min(50, now - fb.last); fb.last = now;
+  fb.clock += dt;
   if (fb.phase === "aim") {
     fb.aimT += dt / 1000;
     const sp = 1 + fb.shot * 0.18;
@@ -493,88 +542,182 @@ function floop(now) {
   } else if (fb.phase === "fly") {
     fb.t += dt / 550; fb.spin += dt / 40;
     const e = Math.min(1, fb.t);
-    fb.ball = {x: 200 + (fb.target.x - 200) * e, y: 258 + (fb.target.y - 258) * e - 46 * Math.sin(Math.PI * e), r: 14 - 7 * e};
+    fb.ball = {x: 200 + (fb.target.x - 200) * e, y: 258 + (fb.target.y - 258) * e - 46 * Math.sin(Math.PI * e), r: 14 - 7 * e, e};
+    fb.trail.push({x: fb.ball.x, y: fb.ball.y, r: fb.ball.r}); if (fb.trail.length > 8) fb.trail.shift();
     const k = Math.min(1, fb.t * 1.4), ke = 1 - Math.pow(1 - k, 3), K = fb.keeper;
-    K.x = 200 + (K.tx - 200) * ke; K.y = 160 + (K.ty - 160) * ke; K.ang = (K.tx - 200) / 100 * ke;
+    K.x = 200 + (K.tx - 200) * ke; K.y = 160 + (K.ty - 160) * ke; K.ang = (K.tx - 200) / 100 * ke; K.prog = ke;
     if (fb.t >= 1) {
-      fb.phase = "result"; fb.msgT = 0;
+      fb.phase = "result"; fb.msgT = 0; fb.trail = [];
       const g = fb.outcome === "GOAL!"; fb.res.push(g); if (g) fb.goals++;
       $("fGoals").textContent = fb.goals; updateDots();
+      if (g) { burst(fb.target.x, fb.target.y, 70, ["#ffc83d", "#8b5cf6", "#fff", "#ff9ec9"], 2); fb.cheer = 1; fb.flash = 0.35; fb.ripple = {x: fb.target.x, y: fb.target.y, t: 0}; }
+      else if (fb.outcome === "SAVED!") burst(K.x, K.y, 18, ["#fff", "#c4aef5"], 1);
+      else if (fb.outcome === "POST!") { fb.shake = 1; burst(fb.target.x, fb.target.y, 14, ["#ffc83d", "#fff"], 1); }
     }
   } else if (fb.phase === "result") {
     fb.msgT += dt;
-    if (fb.msgT > 1200) {
+    if (fb.msgT > 1300) {
       fb.shot++;
-      if (fb.shot >= 5) { fb.phase = "done"; fdraw(); finish(fb.goals * 80, "football", "fResult", "fOver"); return; }
-      fb.phase = "aim"; fb.ball = null; fb.keeper = {x: 200, y: 160, tx: 200, ty: 160, ang: 0};
+      if (fb.shot >= 5) { fb.phase = "done"; fb.doneT = 0; }
+      else { fb.phase = "aim"; fb.ball = null; fb.ripple = null; fb.keeper = {x: 200, y: 160, tx: 200, ty: 160, ang: 0, prog: 0}; }
     }
+  } else if (fb.phase === "done") {
+    fb.doneT += dt; fb.msgT += dt;
+    if (fb.doneT > 1000 && !fb.finished) { fb.finished = true; finish(fb.goals * 80, "football", "fResult", "fOver"); }
   }
+  fb.cheer = Math.max(0, fb.cheer - dt / 1400); fb.shake = Math.max(0, fb.shake - dt / 200); fb.flash = Math.max(0, fb.flash - dt / 320);
+  if (fb.ripple) fb.ripple.t += dt;
+  fb.parts.forEach(q => { q.x += q.vx * dt / 16; q.y += q.vy * dt / 16; q.vy += 0.12 * dt / 16; q.rot += q.vr; q.life -= dt; });
+  fb.parts = fb.parts.filter(q => q.life > 0);
   fdraw();
-  fraf = requestAnimationFrame(floop);
+  if (!$("football").classList.contains("hide")) fraf = requestAnimationFrame(floop);
+}
+
+function frr(x, y, w, h, r) { fx.beginPath(); if (fx.roundRect) fx.roundRect(x, y, w, h, r); else fx.rect(x, y, w, h); fx.fill(); }
+function netPt(x, y) {
+  const r = fb.ripple; if (!r) return [x, y];
+  const d2 = (x - r.x) * (x - r.x) + (y - r.y) * (y - r.y);
+  return [x, y - 7 * Math.exp(-d2 / 1500) * Math.sin(r.t / 70) * Math.exp(-r.t / 650)];
 }
 function drawBall(x, y, r, spin) {
-  fx.save(); fx.translate(x, y); fx.rotate(spin);
-  fx.fillStyle = "#fff"; fx.beginPath(); fx.arc(0, 0, r, 0, 7); fx.fill();
-  fx.fillStyle = "#24143f"; fx.beginPath();
+  fx.save(); fx.translate(x, y);
+  const g = fx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, 0, 0, r);
+  g.addColorStop(0, "#fff"); g.addColorStop(1, "#cdcde0");
+  fx.fillStyle = g; fx.beginPath(); fx.arc(0, 0, r, 0, 7); fx.fill();
+  fx.rotate(spin); fx.fillStyle = "#24143f"; fx.beginPath();
   for (let i = 0; i < 5; i++) { const a = i * 1.2566 - 1.5708; fx.lineTo(Math.cos(a) * r * 0.42, Math.sin(a) * r * 0.42); }
   fx.fill();
-  for (let i = 0; i < 5; i++) { const a = i * 1.2566 - 1.5708; fx.beginPath(); fx.arc(Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85, r * 0.2, 0, 7); fx.fill(); }
-  fx.strokeStyle = "#24143f"; fx.lineWidth = 1; fx.beginPath(); fx.arc(0, 0, r, 0, 7); fx.stroke();
+  for (let i = 0; i < 5; i++) { const a = i * 1.2566 - 1.5708; fx.beginPath(); fx.arc(Math.cos(a) * r * 0.88, Math.sin(a) * r * 0.88, r * 0.2, 0, 7); fx.fill(); }
+  fx.restore();
+  fx.strokeStyle = "rgba(36,20,63,.55)"; fx.lineWidth = 1; fx.beginPath(); fx.arc(x, y, r, 0, 7); fx.stroke();
+}
+function drawKeeper(K, clk) {
+  const p = K.prog || 0, sway = Math.sin(clk / 220) * (1 - p);
+  fx.save(); fx.translate(K.x, K.y); fx.rotate(K.ang); fx.scale(1.08, 1.08);
+  fx.fillStyle = "#ffc83d"; frr(-8, 20, 6, 11, 2); frr(2, 20, 6, 11, 2);
+  fx.fillStyle = "#24143f"; frr(-9, 30, 8, 4, 2); frr(1, 30, 8, 4, 2);
+  fx.fillStyle = "#5b2bd6"; frr(-10, 12, 20, 10, 3);
+  const jg = fx.createLinearGradient(0, -12, 0, 14); jg.addColorStop(0, "#ffd75e"); jg.addColorStop(1, "#f5a800");
+  fx.fillStyle = jg; frr(-10, -11, 20, 25, 6);
+  fx.fillStyle = "#5b2bd6"; fx.font = "800 11px system-ui, sans-serif"; fx.textAlign = "center"; fx.fillText("1", 0, 6);
+  const ax = 15 + 15 * p, ay = 5 - 19 * p + sway * 1.5;
+  fx.strokeStyle = "#ffc83d"; fx.lineWidth = 5; fx.lineCap = "round";
+  fx.beginPath(); fx.moveTo(-9, -6); fx.lineTo(-ax, ay); fx.moveTo(9, -6); fx.lineTo(ax, ay); fx.stroke();
+  fx.fillStyle = "#fff"; fx.strokeStyle = "#5b2bd6"; fx.lineWidth = 1.5;
+  [-ax, ax].forEach(x => { fx.beginPath(); fx.arc(x, ay, 5, 0, 7); fx.fill(); fx.stroke(); });
+  fx.fillStyle = "#f1c27d"; fx.beginPath(); fx.arc(0, -18, 7.5, 0, 7); fx.fill();
+  fx.fillStyle = "#24143f"; fx.beginPath(); fx.arc(0, -20, 7.7, 3.3, 6.1); fx.fill();
+  fx.fillRect(-3.5, -18, 1.8, 2); fx.fillRect(1.7, -18, 1.8, 2);
+  fx.restore(); fx.lineCap = "butt";
+}
+function banner(text, sub, c1, c2, txt, t) {
+  const sc = 1 + 0.35 * Math.max(0, 1 - t / 260);
+  fx.save(); fx.translate(200, 246); fx.scale(sc, sc);
+  const g = fx.createLinearGradient(-100, 0, 100, 0); g.addColorStop(0, c1); g.addColorStop(1, c2);
+  fx.shadowColor = "rgba(0,0,0,.45)"; fx.shadowBlur = 14; fx.shadowOffsetY = 4;
+  fx.fillStyle = g; frr(-105, -30, 210, 62, 14);
+  fx.shadowColor = "transparent"; fx.shadowBlur = 0; fx.shadowOffsetY = 0;
+  fx.fillStyle = "rgba(255,255,255,.28)"; frr(-101, -27, 202, 20, 10);
+  fx.fillStyle = txt; fx.textAlign = "center"; fx.font = "900 34px system-ui, sans-serif"; fx.fillText(text, 0, 7);
+  fx.font = "700 10px system-ui, sans-serif"; fx.fillText(sub, 0, 24);
   fx.restore();
 }
 function fdraw() {
-  const g = fx.createLinearGradient(0, 0, 0, 100);
-  g.addColorStop(0, "#1a0f33"); g.addColorStop(1, "#5b2bd6");
-  fx.fillStyle = g; fx.fillRect(0, 0, FW, 104);
-  crowd.forEach(d => { fx.fillStyle = d.c; fx.globalAlpha = 0.85; fx.fillRect(d.x, d.y, 3, 3); }); fx.globalAlpha = 1;
-  fx.fillStyle = "#24143f"; fx.fillRect(0, 94, FW, 10);
-  for (let i = 0; i < 8; i++) { fx.fillStyle = i % 2 ? "#2f9e5b" : "#38b06a"; fx.fillRect(0, 104 + i * 24.5, FW, 25); }
-  fx.strokeStyle = "rgba(255,255,255,.75)"; fx.lineWidth = 2; fx.beginPath();
+  const shk = fb.shake * 5;
+  fx.setTransform(2, 0, 0, 2, (Math.random() - 0.5) * shk * 2, (Math.random() - 0.5) * shk * 2);
+  const clk = fb.clock;
+  // night sky + stand
+  let g = fx.createLinearGradient(0, 0, 0, 104); g.addColorStop(0, "#0d0622"); g.addColorStop(1, "#3b1b8f");
+  fx.fillStyle = g; fx.fillRect(-10, -10, FW + 20, 114);
+  g = fx.createLinearGradient(0, 24, 0, 96); g.addColorStop(0, "#150a30"); g.addColorStop(1, "#2a1458");
+  fx.fillStyle = g; fx.fillRect(0, 24, FW, 72);
+  crowd.forEach(d => {
+    const jump = fb.cheer > 0 ? -fb.cheer * 3.5 * Math.abs(Math.sin(clk / 110 + d.ph)) : 0;
+    fx.fillStyle = d.c; fx.fillRect(d.x - 3, d.y + 2.4 + jump, 6, 5);
+    fx.fillStyle = d.k; fx.beginPath(); fx.arc(d.x, d.y + jump, 2.7, 0, 7); fx.fill();
+  });
+  // floodlights
+  [[26, 18], [374, 18]].forEach(([lx, ly]) => {
+    fx.fillStyle = "#1b0f3a"; fx.fillRect(lx - 2, ly, 4, 78);
+    fx.fillStyle = "#2a1458"; fx.fillRect(lx - 14, ly - 8, 28, 14);
+    fx.fillStyle = "#fffbe0";
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) { fx.beginPath(); fx.arc(lx - 8 + i * 8, ly - 4 + j * 8, 2.3, 0, 7); fx.fill(); }
+    fx.globalCompositeOperation = "lighter";
+    const lg = fx.createRadialGradient(lx, ly, 2, lx, ly, 110); lg.addColorStop(0, "rgba(255,248,200,.5)"); lg.addColorStop(1, "rgba(255,248,200,0)");
+    fx.fillStyle = lg; fx.fillRect(lx - 110, ly - 40, 220, 220);
+    fx.globalCompositeOperation = "source-over";
+  });
+  // ad boards
+  fx.font = "800 6.5px system-ui, sans-serif"; fx.textAlign = "center";
+  for (let i = 0; i < 10; i++) {
+    fx.fillStyle = i % 2 ? "#ffc83d" : "#5b2bd6"; fx.fillRect(i * 40, 94, 40, 10);
+    fx.fillStyle = i % 2 ? "#24143f" : "#fff"; fx.fillText(i % 2 ? "PLAY" : "CLASS CUP", i * 40 + 20, 101.5);
+  }
+  // pitch
+  for (let i = 0; i < 8; i++) { fx.fillStyle = i % 2 ? "#2a8a4f" : "#32a35c"; fx.fillRect(0, STRIPES[i], FW, STRIPES[i + 1] - STRIPES[i] + 1); }
+  g = fx.createLinearGradient(0, 104, 0, 300); g.addColorStop(0, "rgba(0,0,0,.45)"); g.addColorStop(0.5, "rgba(0,0,0,0)");
+  fx.fillStyle = g; fx.fillRect(0, 104, FW, 196);
+  fx.strokeStyle = "rgba(255,255,255,.85)"; fx.lineWidth = 2; fx.beginPath();
   fx.moveTo(30, GB); fx.lineTo(370, GB);
   fx.moveTo(GL - 30, GB); fx.lineTo(GL - 45, 215); fx.lineTo(GR + 45, 215); fx.lineTo(GR + 30, GB);
   fx.moveTo(30, GB); fx.lineTo(-5, 285); fx.lineTo(405, 285); fx.lineTo(370, GB); fx.stroke();
   fx.fillStyle = "#fff"; fx.beginPath(); fx.arc(200, 258, 2.5, 0, 7); fx.fill();
-  // net
-  fx.fillStyle = "rgba(255,255,255,.1)"; fx.fillRect(GL, GT, GR - GL, GB - GT);
-  fx.strokeStyle = "rgba(255,255,255,.28)"; fx.lineWidth = 1; fx.beginPath();
-  for (let x = GL; x <= GR; x += 10) { fx.moveTo(x, GT); fx.lineTo(x, GB); }
-  for (let y = GT; y <= GB; y += 10) { fx.moveTo(GL, y); fx.lineTo(GR, y); }
+  g = fx.createRadialGradient(200, 175, 70, 200, 190, 270); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(10,4,30,.5)");
+  fx.fillStyle = g; fx.fillRect(0, 0, FW, 300);
+  // goal: back plane and nets
+  const bx0 = GL + 16, bx1 = GR - 16, by0 = GT + 8, by1 = GB - 10;
+  fx.fillStyle = "rgba(8,4,24,.55)"; fx.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
+  fx.fillStyle = "rgba(255,255,255,.07)";
+  fx.beginPath(); fx.moveTo(GL, GT); fx.lineTo(bx0, by0); fx.lineTo(bx0, by1); fx.lineTo(GL, GB); fx.fill();
+  fx.beginPath(); fx.moveTo(GR, GT); fx.lineTo(bx1, by0); fx.lineTo(bx1, by1); fx.lineTo(GR, GB); fx.fill();
+  fx.beginPath(); fx.moveTo(GL, GT); fx.lineTo(GR, GT); fx.lineTo(bx1, by0); fx.lineTo(bx0, by0); fx.fill();
+  fx.strokeStyle = "rgba(255,255,255,.3)"; fx.lineWidth = 0.8; fx.beginPath();
+  for (let x = bx0, f; x <= bx1 + 0.1; x += 8) { f = true; for (let y = by0; y <= by1 + 0.1; y += 8) { const q = netPt(x, y); if (f) { fx.moveTo(q[0], q[1]); f = false; } else fx.lineTo(q[0], q[1]); } }
+  for (let y = by0, f; y <= by1 + 0.1; y += 8) { f = true; for (let x = bx0; x <= bx1 + 0.1; x += 8) { const q = netPt(x, y); if (f) { fx.moveTo(q[0], q[1]); f = false; } else fx.lineTo(q[0], q[1]); } }
+  for (let k = 0; k <= 5; k++) {
+    const t = k / 5, ly = GT + (GB - GT) * t, by = by0 + (by1 - by0) * t;
+    fx.moveTo(GL, ly); fx.lineTo(bx0, by); fx.moveTo(GR, ly); fx.lineTo(bx1, by);
+  }
+  for (let x = GL; x <= GR + 0.1; x += 12) { fx.moveTo(x, GT); fx.lineTo(bx0 + (x - GL) * (bx1 - bx0) / (GR - GL), by0); }
   fx.stroke();
   // keeper
-  const K = fb.keeper;
-  fx.save(); fx.translate(K.x, K.y); fx.rotate(K.ang);
-  fx.fillStyle = "#5b2bd6"; fx.fillRect(-9, 16, 7, 16); fx.fillRect(2, 16, 7, 16);
-  fx.fillStyle = "#ffc83d"; fx.fillRect(-11, -8, 22, 26);
-  fx.fillRect(-27, -7, 54, 6);
-  fx.fillStyle = "#fff"; fx.beginPath(); fx.arc(-27, -4, 5, 0, 7); fx.arc(27, -4, 5, 0, 7); fx.fill();
-  fx.fillStyle = "#f1c27d"; fx.beginPath(); fx.arc(0, -16, 8, 0, 7); fx.fill();
-  fx.restore();
-  // goal frame
-  fx.strokeStyle = "#fff"; fx.lineWidth = 5; fx.lineCap = "round"; fx.beginPath();
-  fx.moveTo(GL, GB); fx.lineTo(GL, GT); fx.lineTo(GR, GT); fx.lineTo(GR, GB); fx.stroke(); fx.lineCap = "butt";
+  drawKeeper(fb.keeper, clk);
+  // frame
+  fx.lineCap = "round"; fx.lineJoin = "round";
+  fx.strokeStyle = "rgba(0,0,0,.35)"; fx.lineWidth = 6; fx.beginPath(); fx.moveTo(GL + 2, GB + 2); fx.lineTo(GL + 2, GT + 2); fx.lineTo(GR + 2, GT + 2); fx.lineTo(GR + 2, GB + 2); fx.stroke();
+  fx.strokeStyle = "#f4f2ff"; fx.lineWidth = 5.5; fx.beginPath(); fx.moveTo(GL, GB); fx.lineTo(GL, GT); fx.lineTo(GR, GT); fx.lineTo(GR, GB); fx.stroke();
+  fx.strokeStyle = "#fff"; fx.lineWidth = 1.5; fx.beginPath(); fx.moveTo(GL - 1, GB); fx.lineTo(GL - 1, GT - 1); fx.lineTo(GR + 1, GT - 1); fx.lineTo(GR + 1, GB); fx.stroke();
+  fx.lineCap = "butt"; fx.lineJoin = "miter";
   // ball
   if (fb.ball) {
+    fb.trail.forEach((q, i) => { fx.fillStyle = "rgba(255,255,255," + (0.04 + i * 0.03) + ")"; fx.beginPath(); fx.arc(q.x, q.y, q.r * 0.9, 0, 7); fx.fill(); });
+    const sy = 268 + (GB + 4 - 268) * fb.ball.e;
+    fx.fillStyle = "rgba(0,0,0,.25)"; fx.beginPath(); fx.ellipse(fb.ball.x, sy, fb.ball.r * 0.95, fb.ball.r * 0.3, 0, 0, 7); fx.fill();
     drawBall(fb.ball.x, fb.ball.y, fb.ball.r, fb.spin);
   } else {
-    fx.fillStyle = "rgba(0,0,0,.2)"; fx.beginPath(); fx.ellipse(200, 270, 13, 4, 0, 0, 7); fx.fill();
+    fx.fillStyle = "rgba(0,0,0,.28)"; fx.beginPath(); fx.ellipse(200, 270, 13, 4, 0, 0, 7); fx.fill();
     drawBall(200, 258, 14, 0);
   }
-  // aim
+  // aim reticle
   if (fb.phase === "aim") {
-    const c = fb.cross;
-    fx.save(); fx.translate(c.x, c.y); fx.strokeStyle = "#ffc83d"; fx.lineWidth = 3; fx.shadowColor = "#ffc83d"; fx.shadowBlur = 10;
-    fx.beginPath(); fx.arc(0, 0, 13, 0, 7); fx.stroke();
-    fx.beginPath(); fx.moveTo(-21, 0); fx.lineTo(-7, 0); fx.moveTo(7, 0); fx.lineTo(21, 0); fx.moveTo(0, -21); fx.lineTo(0, -7); fx.moveTo(0, 7); fx.lineTo(0, 21); fx.stroke();
+    const c = fb.cross, pr = 13 + 2 * Math.sin(clk / 120);
+    fx.save(); fx.translate(c.x, c.y); fx.strokeStyle = "#ffc83d"; fx.lineWidth = 2.5; fx.shadowColor = "#ffc83d"; fx.shadowBlur = 12;
+    fx.beginPath(); fx.arc(0, 0, pr, 0, 7); fx.stroke();
+    fx.beginPath(); fx.moveTo(-pr - 8, 0); fx.lineTo(-pr + 4, 0); fx.moveTo(pr - 4, 0); fx.lineTo(pr + 8, 0); fx.moveTo(0, -pr - 8); fx.lineTo(0, -pr + 4); fx.moveTo(0, pr - 4); fx.lineTo(0, pr + 8); fx.stroke();
+    fx.fillStyle = "#ffc83d"; fx.beginPath(); fx.arc(0, 0, 2, 0, 7); fx.fill();
     fx.restore();
   }
-  // message
+  // confetti
+  fb.parts.forEach(q => { fx.save(); fx.translate(q.x, q.y); fx.rotate(q.rot); fx.globalAlpha = Math.min(1, q.life / 400); fx.fillStyle = q.c; fx.fillRect(-q.w / 2, -q.h / 2, q.w, q.h); fx.restore(); });
+  fx.globalAlpha = 1;
+  if (fb.flash > 0) { fx.fillStyle = "rgba(255,255,255," + fb.flash + ")"; fx.fillRect(-10, -10, FW + 20, 320); }
+  // result banner
   if (fb.phase === "result" || fb.phase === "done") {
-    const sc = 1 + 0.3 * Math.max(0, 1 - fb.msgT / 220);
-    fx.save(); fx.translate(200, 232); fx.scale(sc, sc);
-    fx.font = "900 44px system-ui, sans-serif"; fx.textAlign = "center"; fx.lineJoin = "round";
-    fx.lineWidth = 7; fx.strokeStyle = "#24143f"; fx.strokeText(fb.outcome, 0, 0);
-    fx.fillStyle = fb.outcome === "GOAL!" ? "#ffc83d" : fb.outcome === "SAVED!" ? "#fff" : "#ff7a7a"; fx.fillText(fb.outcome, 0, 0);
-    fx.restore();
+    const o = fb.outcome;
+    if (o === "GOAL!") banner(o, "WHAT A SHOT!", "#ffd75e", "#ffb000", "#24143f", fb.msgT);
+    else if (o === "SAVED!") banner(o, "GREAT SAVE BY THE KEEPER", "#ffffff", "#d8c8ff", "#5b2bd6", fb.msgT);
+    else if (o === "POST!") banner(o, "SO CLOSE!", "#ffb3b3", "#ff6b6b", "#5a0a0a", fb.msgT);
+    else banner(o, "OFF TARGET", "#ffb3b3", "#ff6b6b", "#5a0a0a", fb.msgT);
   }
 }
 fc.addEventListener("pointerdown", shoot);
@@ -585,6 +728,152 @@ document.addEventListener("keydown", e => {
 $("fShoot").onclick = shoot;
 $("fAgain").onclick = () => begin(startFootball);
 $("fBack").onclick = renderHome;
+
+// ---- Connect 4 (2 players) ----
+let room = null, roomCode = "", roomUnsub = null, c4Paid = false, c4Earned = null, c4Drawn = "";
+
+function findWin(b, p) {
+  const D = [[1, 0], [0, 1], [1, 1], [1, -1]];
+  for (let r = 0; r < 6; r++) for (let c = 0; c < 7; c++) for (const [dc, dr] of D) {
+    const cells = [];
+    for (let k = 0; k < 4; k++) {
+      const rr = r + dr * k, cc = c + dc * k;
+      if (rr < 0 || rr > 5 || cc < 0 || cc > 6 || b[rr * 7 + cc] !== p) break;
+      cells.push(rr * 7 + cc);
+    }
+    if (cells.length === 4) return cells;
+  }
+  return null;
+}
+function c4Lobby() {
+  show("c4");
+  $("c4Lobby").classList.remove("hide"); $("c4Game").classList.add("hide");
+  $("c4Err").textContent = ""; $("c4Code").value = "";
+}
+function c4Exit() {
+  if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+  room = null; renderHome();
+}
+function enterRoom(code) {
+  roomCode = code; room = null; c4Paid = false; c4Earned = null; c4Drawn = "";
+  $("c4Lobby").classList.add("hide"); $("c4Game").classList.remove("hide");
+  if (roomUnsub) roomUnsub();
+  roomUnsub = onSnapshot(doc(db, COL, "room_" + code), s => {
+    if (!s.exists()) { c4Exit(); return; }
+    room = s.data(); c4Render();
+  });
+}
+function drawBoard() {
+  const win = new Set(room.win || []);
+  let h = "";
+  for (let i = 0; i < 42; i++) {
+    const v = room.board[i];
+    h += '<div class="c4cell" data-c="' + (i % 7) + '">' + (v ? '<i class="c4d p' + v + (i === room.last ? " drop" : "") + (win.has(i) ? " win" : "") + '" style="--r:' + Math.floor(i / 7) + '"></i>' : "") + "</div>";
+  }
+  $("c4Board").innerHTML = h;
+}
+function c4Render() {
+  const mi = room.players.findIndex(p => p.pin === me) + 1;
+  $("c4Room").textContent = roomCode;
+  $("c4Players").innerHTML = room.players.map((p, i) => '<span class="pl' + (i + 1) + '">● ' + esc(p.name) + (p.pin === me ? " (you)" : "") + "</span>").join(" vs ");
+  const key = room.board.join("") + "|" + (room.win || []).join(",");
+  if (key !== c4Drawn) { c4Drawn = key; drawBoard(); }
+  const over = room.status === "won" || room.status === "draw";
+  let msg = "";
+  if (room.status === "waiting") msg = "Waiting for a friend. Share the code " + roomCode;
+  else if (room.status === "playing") msg = room.turn === mi ? "🟢 Your turn" : "⏳ " + room.players[room.turn - 1].name + "'s turn";
+  else if (room.status === "draw") msg = "🤝 It's a draw";
+  else msg = (room.winner === mi ? "🎉 You win!" : "😢 " + room.players[room.winner - 1].name + " wins") + (room.forfeit ? " (opponent left)" : "");
+  if (over) {
+    if (!c4Paid) { c4Paid = true; c4Award(room.status === "draw" ? 3 : room.winner === mi ? 6 : 1); }
+    if (c4Earned !== null) msg += " · +" + c4Earned + " points";
+  }
+  $("c4Msg").textContent = msg;
+  $("c4Leave").textContent = over ? "Back" : "Leave";
+}
+async function c4Award(pts) {
+  let e = null;
+  try {
+    await runTransaction(db, async tx => {
+      const rr = doc(db, COL, "room_" + roomCode), sr = doc(db, COL, "s_" + me);
+      const r = (await tx.get(rr)).data(), s = (await tx.get(sr)).data();
+      if (r.paid && r.paid[me]) return;
+      const used = earnedToday(s);
+      e = Math.max(0, Math.min(pts, DAILY_CAP - used));
+      tx.update(rr, {["paid." + me]: true});
+      tx.update(sr, {points: (s.points || 0) + e, daily: {d: today(), e: used + e}, day: {d: today(), p: dayPts(s) + e}});
+    });
+  } catch (err) { c4Paid = false; return; }
+  c4Earned = e; if (room) c4Render();
+}
+async function c4Move(c) {
+  if (!room || room.status !== "playing") return;
+  if (room.players.findIndex(p => p.pin === me) + 1 !== room.turn) return;
+  try {
+    await runTransaction(db, async tx => {
+      const ref = doc(db, COL, "room_" + roomCode), r = (await tx.get(ref)).data();
+      if (r.status !== "playing" || r.players[r.turn - 1].pin !== me) return;
+      const b = r.board.slice();
+      let row = -1;
+      for (let y = 5; y >= 0; y--) if (!b[y * 7 + c]) { row = y; break; }
+      if (row < 0) return;
+      b[row * 7 + c] = r.turn;
+      const w = findWin(b, r.turn), full = b.every(Boolean);
+      tx.update(ref, {board: b, last: row * 7 + c, turn: r.turn === 1 ? 2 : 1, status: w ? "won" : full ? "draw" : "playing", winner: w ? r.turn : 0, win: w || []});
+    });
+  } catch (e) {}
+}
+$("c4Board").onclick = e => { const c = e.target.closest(".c4cell"); if (c) c4Move(+c.dataset.c); };
+
+$("c4Create").onclick = async () => {
+  if (!canPlay()) return;
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  try {
+    let code, ref;
+    for (let i = 0; i < 8; i++) {
+      code = Array.from({length: 4}, () => A[Math.floor(Math.random() * A.length)]).join("");
+      ref = doc(db, COL, "room_" + code);
+      if (!(await getDoc(ref)).exists()) break;
+    }
+    await setDoc(ref, {game: "c4", host: me, players: [{pin: me, name: mine.name}], board: Array(42).fill(0), turn: 1, status: "waiting", winner: 0, win: [], last: -1, created: Date.now()});
+    await spend(); enterRoom(code);
+  } catch (e) { $("c4Err").textContent = "Could not create the room. Check your connection."; }
+};
+$("c4Join").onclick = async () => {
+  const code = $("c4Code").value.trim().toUpperCase();
+  if (code.length !== 4) { $("c4Err").textContent = "The code is 4 characters."; return; }
+  if (!canPlay()) return;
+  let ok = false;
+  try {
+    await runTransaction(db, async tx => {
+      const ref = doc(db, COL, "room_" + code), snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error("none");
+      const r = snap.data();
+      if (r.players.some(p => p.pin === me)) { ok = true; return; }
+      if (r.status !== "waiting" || r.players.length >= 2) throw new Error("full");
+      tx.update(ref, {players: [...r.players, {pin: me, name: mine.name}], status: "playing", turn: 1});
+      ok = true;
+    });
+  } catch (e) {
+    $("c4Err").textContent = e.message === "none" ? "Room not found. Check the code." : e.message === "full" ? "This room is full or already started." : "Connection problem. Try again.";
+    return;
+  }
+  if (ok) { await spend(); enterRoom(code); }
+};
+$("c4Leave").onclick = async () => {
+  try {
+    if (room && room.status === "waiting" && room.host === me) await deleteDoc(doc(db, COL, "room_" + roomCode));
+    else if (room && room.status === "playing") {
+      const mi = room.players.findIndex(p => p.pin === me) + 1;
+      await runTransaction(db, async tx => {
+        const ref = doc(db, COL, "room_" + roomCode), r = (await tx.get(ref)).data();
+        if (r.status === "playing") tx.update(ref, {status: "won", winner: mi === 1 ? 2 : 1, win: [], forfeit: true});
+      });
+    }
+  } catch (e) {}
+  c4Exit();
+};
+$("c4Back").onclick = renderHome;
 
 show("login");
 </script>
