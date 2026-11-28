@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Class Runner</title>
+<style>
+:root{--bg:#f4efff;--card:#fff;--ink:#24143f;--mute:#6f6490;--line:#ddd2f5;--brand:#5b2bd6;--gold:#ffc83d;--up:#1f9d6b}
+@media (prefers-color-scheme:dark){:root{--bg:#1a0f33;--card:#261847;--ink:#f3eeff;--mute:#b3a6d6;--line:#3a2a66;--brand:#8b5cf6;--up:#43c996}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,Segoe UI,Arial,sans-serif;line-height:1.5}
+main{max-width:680px;margin:0 auto;padding:20px 16px 50px}
+h1{font-size:26px;margin:0 0 16px;display:inline-block;border-bottom:5px solid var(--gold)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:14px}
+input{font:inherit;font-size:24px;letter-spacing:.4em;text-align:center;width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:12px 18px;cursor:pointer;background:var(--brand);color:#fff}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+input:focus-visible,button:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+.hide{display:none}
+.err{color:#d64545;min-height:24px;margin:8px 0 0}
+.stats{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.lvl{background:var(--gold);color:#24143f;font-weight:800;border-radius:999px;padding:2px 14px}
+.pts{font-size:28px;font-weight:800}
+.bar{height:10px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;background:var(--brand)}
+.small{color:var(--mute);font-size:14px}
+canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);border-radius:10px;touch-action:none}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Class Runner</h1>
+
+  <section id="login" class="card">
+    <p>Enter your 4-digit PIN to start.</p>
+    <input id="pin" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="PIN">
+    <p class="err" id="err"></p>
+    <button id="go">Log in</button>
+  </section>
+
+  <section id="home" class="card hide">
+    <div class="stats">
+      <strong id="who" style="font-size:20px"></strong>
+      <span class="lvl" id="lvl"></span>
+    </div>
+    <div class="pts"><span id="pts">0</span> points</div>
+    <div class="bar"><i id="prog"></i></div>
+    <p class="small" id="next"></p>
+    <p class="small" id="daily"></p>
+    <div class="row">
+      <button id="play">Play</button>
+      <button class="ghost" id="logout">Log out</button>
+    </div>
+  </section>
+
+  <section id="game" class="card hide">
+    <div class="stats" style="justify-content:space-between">
+      <span>Score: <strong id="score">0</strong></span>
+      <span class="small">Jump: Space / Up / tap top. Duck: Down / hold bottom.</span>
+    </div>
+    <canvas id="cv" width="600" height="200"></canvas>
+    <div id="over" class="hide">
+      <p style="font-size:20px;font-weight:800;margin:12px 0 4px">Game over</p>
+      <p id="result" style="margin:0"></p>
+      <div class="row">
+        <button id="again">Play again</button>
+        <button class="ghost" id="back">Back</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+import {db, COL, doc, getDoc, runTransaction, onSnapshot} from "./firebase.js";
+const DAILY_CAP = 30;          // max points a student can earn from the game per day
+const SCORE_PER_POINT = 40;    // game score needed for 1 point
+
+const $ = id => document.getElementById(id);
+const today = () => new Date().toISOString().slice(0, 10);
+let me = null, mine = null, perLevel = 20, unsub = null;
+const level = p => Math.max(1, Math.floor(Math.max(0, p) / perLevel) + 1);
+const earnedToday = s => (s && s.daily && s.daily.d === today()) ? s.daily.e : 0;
+
+function show(id) { ["login", "home", "game"].forEach(x => $(x).classList.toggle("hide", x !== id)); }
+
+onSnapshot(doc(db, COL, "cfg"), s => { if (s.exists() && s.data().perLevel) perLevel = s.data().perLevel; paintHome(); });
+
+function paintHome() {
+  if (!mine) return;
+  const p = mine.points || 0;
+  $("who").textContent = mine.name;
+  $("lvl").textContent = "Level " + level(p);
+  $("pts").textContent = p;
+  const into = Math.max(0, p) % perLevel;
+  $("prog").style.width = (into / perLevel * 100) + "%";
+  $("next").textContent = (perLevel - into) + " points to the next level";
+  $("daily").textContent = "Game points today: " + earnedToday(mine) + " / " + DAILY_CAP;
+}
+function renderHome() { paintHome(); show("home"); }
+
+$("go").onclick = async () => {
+  const pin = $("pin").value.trim();
+  if (!/^\d{4}$/.test(pin)) { $("err").textContent = "The PIN is 4 digits."; return; }
+  $("err").textContent = "Checking...";
+  try {
+    const ref = doc(db, COL, "s_" + pin), snap = await getDoc(ref);
+    if (!snap.exists()) { $("err").textContent = "PIN not found. Check it with your teacher."; return; }
+    me = pin; mine = snap.data(); $("err").textContent = ""; $("pin").value = "";
+    if (unsub) unsub();
+    unsub = onSnapshot(ref, s => { if (s.exists()) { mine = s.data(); paintHome(); } });
+    renderHome();
+  } catch (e) { $("err").textContent = "Connection problem. Try again."; }
+};
+$("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
+$("logout").onclick = () => { if (unsub) unsub(); me = mine = null; show("login"); };
+$("play").onclick = startGame;
+$("again").onclick = startGame;
+$("back").onclick = renderHome;
+
+// ---- Runner game ----
+const cv = $("cv"), ctx = cv.getContext("2d");
+const W = 600, H = 200, GROUND = 165;
+let run = null, raf = 0, duck = false, last = 0;
+
+function startGame() {
+  show("game");
+  $("over").classList.add("hide");
+  run = {y: GROUND - 34, vy: 0, dist: 0, speed: 5, obs: [], next: 70, over: false, f: 0};
+  duck = false; last = performance.now();
+  cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
+}
+
+function jump() { if (run && !run.over && run.y >= GROUND - 34 - 0.5 && !duck) run.vy = -12.5; }
+
+document.addEventListener("keydown", e => {
+  if (!run || run.over) return;
+  if (e.code === "Space" || e.code === "ArrowUp") { e.preventDefault(); jump(); }
+  if (e.code === "ArrowDown") { e.preventDefault(); duck = true; }
+});
+document.addEventListener("keyup", e => { if (e.code === "ArrowDown") duck = false; });
+cv.addEventListener("pointerdown", e => {
+  const r = cv.getBoundingClientRect();
+  if ((e.clientY - r.top) / r.height > 0.6) duck = true; else jump();
+});
+["pointerup", "pointerleave", "pointercancel"].forEach(ev => cv.addEventListener(ev, () => duck = false));
+
+function playerBox() {
+  const h = duck && run.y >= GROUND - 34 - 0.5 ? 20 : 34;
+  return {x: 52, y: (duck && h === 20) ? GROUND - 20 : run.y, w: 28, h};
+}
+
+function loop(now) {
+  const k = Math.min(3, (now - last) / 16.67); last = now;
+  const r = run;
+  r.f += k;
+  r.speed = Math.min(12, 5 + r.dist / 1500);
+  r.dist += r.speed * k;
+  r.vy += 0.65 * k; r.y += r.vy * k;
+  if (r.y > GROUND - 34) { r.y = GROUND - 34; r.vy = 0; }
+
+  r.next -= r.speed * k;
+  if (r.next <= 0) {
+    const score = r.dist / 10;
+    if (score > 300 && Math.random() < 0.3) r.obs.push({t: "bird", x: W + 20, y: GROUND - 50, w: 30, h: 16});
+    else { const n = 1 + Math.floor(Math.random() * 3), h = 26 + Math.random() * 18; r.obs.push({t: "cactus", x: W + 20, y: GROUND - h, w: 14 * n, h}); }
+    r.next = 220 + Math.random() * 260 + r.speed * 12;
+  }
+  r.obs.forEach(o => o.x -= r.speed * k);
+  r.obs = r.obs.filter(o => o.x + o.w > -10);
+
+  const p = playerBox();
+  for (const o of r.obs) {
+    if (p.x + 4 < o.x + o.w && p.x + p.w - 4 > o.x && p.y + 4 < o.y + o.h && p.y + p.h > o.y + 2) { r.over = true; }
+  }
+  const score = Math.floor(r.dist / 10);
+  $("score").textContent = score;
+  draw(p);
+  if (r.over) return finish(score);
+  raf = requestAnimationFrame(loop);
+}
+
+function draw(p) {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#fffaf0"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#24143f"; ctx.fillRect(0, GROUND, W, 2);
+  // player: blocky runner
+  ctx.fillStyle = "#5b2bd6";
+  ctx.fillRect(p.x, p.y + 6, p.w, p.h - 6);            // body
+  ctx.fillRect(p.x + 12, p.y, 16, 12);                 // head
+  ctx.fillStyle = "#fff"; ctx.fillRect(p.x + 21, p.y + 3, 4, 4);
+  ctx.fillStyle = "#5b2bd6";
+  const step = Math.floor(run.f / 6) % 2;
+  if (p.h > 20) { ctx.fillRect(p.x + 4 + (step ? 0 : 8), p.y + p.h - 2, 6, 4); }
+  // obstacles
+  run.obs.forEach(o => {
+    if (o.t === "cactus") {
+      ctx.fillStyle = "#3b1a8a";
+      for (let i = 0; i < o.w / 14; i++) { ctx.fillRect(o.x + i * 14 + 4, o.y, 6, o.h); ctx.fillRect(o.x + i * 14, o.y + 8, 14, 5); }
+    } else {
+      ctx.fillStyle = "#e6a800"; ctx.fillRect(o.x, o.y + 4, o.w, 8);
+      ctx.fillRect(o.x + (Math.floor(run.f / 8) % 2 ? 6 : 12), o.y - 2 + (Math.floor(run.f / 8) % 2 ? 0 : 10), 12, 6);
+    }
+  });
+}
+
+async function finish(score) {
+  let earned = 0, capped = false;
+  try {
+    await runTransaction(db, async tx => {
+      const ref = doc(db, COL, "s_" + me), s = (await tx.get(ref)).data();
+      const used = earnedToday(s);
+      earned = Math.max(0, Math.min(Math.floor(score / SCORE_PER_POINT), DAILY_CAP - used));
+      tx.update(ref, {points: (s.points || 0) + earned, daily: {d: today(), e: used + earned}, best: Math.max(s.best || 0, score)});
+      capped = used + earned >= DAILY_CAP;
+    });
+    $("result").textContent = "Score " + score + ". You earned " + earned + " points." + (capped ? " Daily limit reached." : "");
+  } catch (e) {
+    $("result").textContent = "Score " + score + ". Could not save your points (connection problem).";
+  }
+  $("over").classList.remove("hide");
+}
+
+show("login");
+</script>
+</body>
+</html>

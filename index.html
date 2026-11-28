@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Class Points - Teacher</title>
+<style>
+:root{--bg:#f4efff;--card:#fff;--ink:#24143f;--mute:#6f6490;--line:#ddd2f5;--up:#1f9d6b;--down:#d64545;--gold:#ffc83d;--brand:#5b2bd6}
+@media (prefers-color-scheme:dark){:root{--bg:#1a0f33;--card:#261847;--ink:#f3eeff;--mute:#b3a6d6;--line:#3a2a66;--up:#43c996;--down:#ff7a7a;--brand:#8b5cf6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,Segoe UI,Arial,sans-serif;line-height:1.5}
+main{max-width:980px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:28px;margin:0 0 6px;display:inline-block;border-bottom:5px solid var(--gold)}
+h2{font-size:18px;margin:0 0 10px}
+.sub{color:var(--mute);margin:8px 0 20px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);min-width:0}
+input:focus-visible,button:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:9px 14px;cursor:pointer;background:var(--brand);color:#fff}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.up{background:var(--up);color:#fff}
+button.down{background:var(--down);color:#fff}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.chip{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.pos{color:var(--up)}.neg{color:var(--down)}
+.rule-sel{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;color:var(--mute)}
+.rule-sel strong{color:var(--ink)}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px 8px;text-align:left;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:600;font-size:14px}
+.lvl{display:inline-block;min-width:44px;text-align:center;background:var(--gold);color:#24143f;font-weight:800;border-radius:999px;padding:2px 12px}
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden;min-width:90px}
+.bar i{display:block;height:100%;background:var(--brand)}
+.pts{font-weight:800;font-size:18px;font-variant-numeric:tabular-nums}
+.empty{color:var(--mute);text-align:center;padding:24px}
+.small{font-size:13px;color:var(--mute)}
+@media (max-width:640px){.hide-s{display:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Class Points</h1>
+  <p class="sub">Pick a rule, then press Apply on a student. Points raise the level, punishments lower it.</p>
+
+  <section class="panel">
+    <h2>Rules</h2>
+    <div class="rules">
+      <div><strong class="pos">Rewards</strong><div id="goodRules"></div></div>
+      <div><strong class="neg">Punishments</strong><div id="badRules"></div></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input id="ruleName" placeholder="Rule name (e.g. Participation)">
+      <input id="rulePts" type="number" placeholder="Points (negative = punishment)" style="width:220px">
+      <button id="addRule">Add rule</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Students</h2>
+    <div class="row" style="margin-bottom:12px">
+      <input id="stName" placeholder="Student name">
+      <input id="stPin" placeholder="PIN (4 digits)" inputmode="numeric" maxlength="4" style="width:140px">
+      <button id="addStudent">Add student</button>
+    </div>
+    <details style="margin-bottom:12px"><summary>Add many students at once</summary>
+      <p class="small">One name per line. PINs are generated automatically.</p>
+      <textarea id="bulk" rows="6" style="width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)"></textarea>
+      <div class="row" style="margin-top:8px"><button id="bulkAdd">Add all</button><button class="ghost" id="pinCsv">Download names + PINs</button></div>
+    </details>
+    <div class="rule-sel" id="sel">Selected rule: <strong>none</strong></div>
+    <div id="tableWrap"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Settings</h2>
+    <div class="row">
+      <label class="small" for="perLevel">Points per level:</label>
+      <input id="perLevel" type="number" min="5" style="width:90px">
+      <button class="ghost" id="resetPts">Reset all points</button>
+    </div>
+    <p class="small">Data is saved online, so every device sees the same points.</p>
+  </section>
+</main>
+
+<script type="module">
+import {db, COL, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTransaction, writeBatch} from "./firebase.js";
+
+const defaults = {
+  perLevel: 20,
+  rules: [
+    {id: 1, name: "Correct answer", pts: 10},
+    {id: 2, name: "Participation", pts: 5},
+    {id: 3, name: "Good behavior", pts: 5},
+    {id: 4, name: "Out of seat", pts: -5},
+    {id: 5, name: "Talking without permission", pts: -3},
+    {id: 6, name: "Forgot homework", pts: -10}
+  ]
+};
+let cfg = JSON.parse(JSON.stringify(defaults));
+let students = [];
+let selectedRule = null;
+const cfgRef = doc(db, COL, "cfg");
+const saveCfg = () => setDoc(cfgRef, cfg).catch(() => alert("Could not save. Check your connection."));
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const level = p => Math.max(1, Math.floor(Math.max(0, p) / cfg.perLevel) + 1);
+const fmt = n => (n > 0 ? "+" : "") + n;
+
+onSnapshot(cfgRef, snap => {
+  if (snap.exists()) cfg = Object.assign({}, defaults, snap.data()); else setDoc(cfgRef, cfg);
+  render();
+});
+onSnapshot(collection(db, COL), snap => {
+  students = snap.docs.filter(d => d.id.startsWith("s_")).map(d => ({id: d.id, ...d.data()}));
+  render();
+});
+
+function renderRules() {
+  const mk = r => `<div class="chip"><button class="ghost" data-rule="${r.id}" style="flex:1;text-align:left">${esc(r.name)} <b class="${r.pts > 0 ? "pos" : "neg"}">${fmt(r.pts)}</b></button><button class="ghost" data-del="${r.id}" aria-label="Delete rule">×</button></div>`;
+  $("goodRules").innerHTML = cfg.rules.filter(r => r.pts > 0).map(mk).join("") || '<div class="small">None</div>';
+  $("badRules").innerHTML = cfg.rules.filter(r => r.pts <= 0).map(mk).join("") || '<div class="small">None</div>';
+  const r = cfg.rules.find(x => x.id === selectedRule);
+  $("sel").innerHTML = r ? `Selected rule: <strong>${esc(r.name)} (${fmt(r.pts)})</strong>` : "Selected rule: <strong>none</strong>";
+}
+
+function renderStudents() {
+  if (!students.length) { $("tableWrap").innerHTML = '<div class="empty">Add your first student above.</div>'; return; }
+  const sel = cfg.rules.find(r => r.id === selectedRule);
+  const cls = sel && sel.pts < 0 ? "down" : "up";
+  const sorted = [...students].sort((a, b) => (b.points || 0) - (a.points || 0));
+  $("tableWrap").innerHTML = `<table><thead><tr><th>Name</th><th>PIN</th><th>Points</th><th>Level</th><th class="hide-s">Progress</th><th>Action</th></tr></thead><tbody>` +
+    sorted.map(s => {
+      const p = s.points || 0, prog = (Math.max(0, p) % cfg.perLevel) / cfg.perLevel * 100;
+      return `<tr><td>${esc(s.name)}</td><td class="small">${esc(s.pin)}</td><td class="pts">${p}</td><td><span class="lvl">${level(p)}</span></td><td class="hide-s"><div class="bar"><i style="width:${prog}%"></i></div></td><td><div class="row"><button data-apply="${s.id}" class="${cls}">Apply</button><button class="ghost" data-rm="${s.id}" aria-label="Remove student">×</button></div></td></tr>`;
+    }).join("") + "</tbody></table>";
+}
+
+function render() {
+  renderRules(); renderStudents();
+  if (document.activeElement !== $("perLevel")) $("perLevel").value = cfg.perLevel;
+}
+
+$("addRule").onclick = () => {
+  const name = $("ruleName").value.trim(), pts = parseInt($("rulePts").value, 10);
+  if (!name || isNaN(pts) || pts === 0) { alert("Enter a rule name and a non-zero number of points."); return; }
+  cfg.rules.push({id: Date.now(), name, pts});
+  $("ruleName").value = ""; $("rulePts").value = ""; saveCfg(); render();
+};
+
+$("addStudent").onclick = async () => {
+  const name = $("stName").value.trim(), pin = $("stPin").value.trim();
+  if (!name) { alert("Enter the student's name."); return; }
+  if (!/^\d{4}$/.test(pin)) { alert("The PIN must be 4 digits."); return; }
+  try {
+    const ref = doc(db, COL, "s_" + pin);
+    if ((await getDoc(ref)).exists()) { alert("This PIN is already used by another student."); return; }
+    await setDoc(ref, {name, pin, points: 0});
+    $("stName").value = ""; $("stPin").value = "";
+  } catch (e) { alert("Could not save. Check your connection and the Firestore rules."); }
+};
+
+$("bulkAdd").onclick = async () => {
+  const names = $("bulk").value.split("\n").map(x => x.trim()).filter(Boolean);
+  if (!names.length) { alert("Paste at least one name."); return; }
+  const used = new Set(students.map(s => s.pin));
+  const batch = writeBatch(db);
+  names.forEach(name => {
+    let pin; do { pin = String(Math.floor(1000 + Math.random() * 9000)); } while (used.has(pin));
+    used.add(pin); batch.set(doc(db, COL, "s_" + pin), {name, pin, points: 0});
+  });
+  try { await batch.commit(); $("bulk").value = ""; alert(names.length + " students added. Download the PIN list to share the PINs."); }
+  catch (e) { alert("Could not save. Check your connection and the Firestore rules."); }
+};
+
+$("pinCsv").onclick = () => {
+  const rows = ["Name,PIN"].concat(students.map(s => '"' + s.name.replace(/"/g, '""') + '",' + s.pin));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.join("\n")], {type: "text/csv"}));
+  a.download = "student-pins.csv"; a.click();
+};
+
+document.addEventListener("click", async e => {
+  const t = e.target.closest("button");
+  if (!t) return;
+  if (t.dataset.rule) { selectedRule = +t.dataset.rule; render(); }
+  if (t.dataset.del && confirm("Delete this rule?")) {
+    cfg.rules = cfg.rules.filter(r => r.id !== +t.dataset.del);
+    if (selectedRule === +t.dataset.del) selectedRule = null;
+    saveCfg(); render();
+  }
+  if (t.dataset.apply) {
+    const r = cfg.rules.find(x => x.id === selectedRule);
+    if (!r) { alert("Pick a rule first."); return; }
+    const ref = doc(db, COL, t.dataset.apply);
+    try {
+      await runTransaction(db, async tx => {
+        const cur = (await tx.get(ref)).data();
+        tx.update(ref, {points: Math.max(0, (cur.points || 0) + r.pts)});
+      });
+    } catch (err) { alert("Could not update. Check your connection."); }
+  }
+  if (t.dataset.rm && confirm("Remove this student?")) deleteDoc(doc(db, COL, t.dataset.rm));
+});
+
+$("perLevel").onchange = e => { const v = parseInt(e.target.value, 10); if (v >= 5) { cfg.perLevel = v; saveCfg(); } };
+$("resetPts").onclick = async () => {
+  if (!confirm("Reset points for all students?")) return;
+  const batch = writeBatch(db);
+  students.forEach(s => batch.update(doc(db, COL, s.id), {points: 0, daily: {d: "", e: 0}}));
+  await batch.commit();
+};
+render();
+</script>
+</body>
+</html>
