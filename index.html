@@ -67,6 +67,11 @@ select{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:
       <button class="ghost" id="addClass">Add class</button>
     </div>
     <div class="winner" id="winner"></div>
+    <div class="rule-sel" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <strong>Play time:</strong> <span id="sessStatus">Closed</span>
+      <input id="sessMin" type="number" min="1" value="10" style="width:80px" aria-label="Minutes"> <span class="small">min</span>
+      <button class="up" id="sessStart">Start</button><button class="down" id="sessStop">Stop</button>
+    </div>
     <div class="row" style="margin-bottom:12px">
       <input id="stName" placeholder="Student name">
       <input id="stPin" placeholder="PIN (4 digits)" inputmode="numeric" maxlength="4" style="width:140px">
@@ -86,6 +91,8 @@ select{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:
     <div class="row">
       <label class="small" for="perLevel">Points per level:</label>
       <input id="perLevel" type="number" min="5" style="width:90px">
+      <label class="small" for="maxPlays">Plays per student per day:</label>
+      <input id="maxPlays" type="number" min="1" style="width:90px">
       <button class="ghost" id="resetPts">Reset all points</button>
     </div>
     <p class="small">Data is saved online, so every device sees the same points.</p>
@@ -97,6 +104,7 @@ import {db, COL, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, runTran
 
 const defaults = {
   perLevel: 20,
+  maxPlays: 3,
   classes: [],
   rules: [
     {id: 1, name: "Correct answer", pts: 10},
@@ -119,6 +127,9 @@ const fmt = n => (n > 0 ? "+" : "") + n;
 const today = () => new Date().toLocaleDateString("en-CA");
 const dayPts = s => (s.day && s.day.d === today()) ? s.day.p : 0;
 const clsOf = s => s.cls || "Unassigned";
+let sessions = {};
+const sessRef = doc(db, COL, "session");
+const mmss = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
 let selectedClass = "";
 try { selectedClass = localStorage.getItem("selClass") || ""; } catch (e) {}
 const classList = () => [...new Set([...(cfg.classes || []), ...students.map(clsOf)])];
@@ -129,6 +140,7 @@ onSnapshot(cfgRef, snap => {
   if (snap.exists()) cfg = Object.assign({}, defaults, snap.data()); else setDoc(cfgRef, cfg);
   render();
 });
+onSnapshot(sessRef, snap => { sessions = snap.exists() ? snap.data() : {}; renderSession(); });
 onSnapshot(collection(db, COL), snap => {
   students = snap.docs.filter(d => d.id.startsWith("s_")).map(d => ({id: d.id, ...d.data()}));
   render();
@@ -164,9 +176,15 @@ function renderStudents() {
     }).join("") + "</tbody></table>";
 }
 
+function renderSession() {
+  const end = sessions[selectedClass] || 0, open = end > Date.now();
+  $("sessStatus").innerHTML = open ? `<b class="pos">OPEN</b> · ${mmss(end - Date.now())} left` : '<b class="neg">CLOSED</b>';
+}
+
 function render() {
-  renderRules(); renderClasses(); renderStudents();
+  renderRules(); renderClasses(); renderStudents(); renderSession();
   if (document.activeElement !== $("perLevel")) $("perLevel").value = cfg.perLevel;
+  if (document.activeElement !== $("maxPlays")) $("maxPlays").value = cfg.maxPlays || 3;
 }
 
 $("addRule").onclick = () => {
@@ -238,9 +256,17 @@ $("perLevel").onchange = e => { const v = parseInt(e.target.value, 10); if (v >=
 $("resetPts").onclick = async () => {
   if (!confirm("Reset points for all students?")) return;
   const batch = writeBatch(db);
-  students.forEach(s => batch.update(doc(db, COL, s.id), {points: 0, daily: {d: "", e: 0}, day: {d: "", p: 0}}));
+  students.forEach(s => batch.update(doc(db, COL, s.id), {points: 0, daily: {d: "", e: 0}, day: {d: "", p: 0}, plays: {d: "", n: 0}}));
   await batch.commit();
 };
+$("sessStart").onclick = () => {
+  if (!selectedClass) { alert("Add a class first."); return; }
+  const m = Math.max(1, parseInt($("sessMin").value, 10) || 10);
+  setDoc(sessRef, {[selectedClass]: Date.now() + m * 60000}, {merge: true}).catch(() => alert("Could not start. Check your connection."));
+};
+$("sessStop").onclick = () => { if (selectedClass) setDoc(sessRef, {[selectedClass]: 0}, {merge: true}); };
+$("maxPlays").onchange = e => { const v = parseInt(e.target.value, 10); if (v >= 1) { cfg.maxPlays = v; saveCfg(); } };
+setInterval(renderSession, 1000);
 $("addClass").onclick = () => {
   const name = $("clsName").value.trim();
   if (!name) { alert("Enter a class name."); return; }

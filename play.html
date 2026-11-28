@@ -37,6 +37,7 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
 .dpad button{padding:0;height:52px;font-size:20px;border-radius:14px}
 .dpad .u{grid-area:u}.dpad .l{grid-area:l}.dpad .r{grid-area:r}.dpad .d{grid-area:d}
 @media (hover:hover){.dpad{display:none}}
+.gbtn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none;transform:none}
 </style>
 </head>
 <body>
@@ -59,6 +60,8 @@ canvas{width:100%;display:block;background:#fffaf0;border:2px solid var(--ink);b
     <div class="bar"><i id="prog"></i></div>
     <p class="small" id="next"></p>
     <p class="small" id="daily"></p>
+    <p id="sess" style="font-weight:700;margin:10px 0 0"></p>
+    <p class="small" id="left"></p>
     <p id="winnerLine" style="font-weight:700;margin:8px 0 0"></p>
     <p class="small" id="rank"></p>
     <div class="games">
@@ -116,14 +119,21 @@ const SCORE_PER_POINT = 40;    // game score needed for 1 point
 const $ = id => document.getElementById(id);
 const today = () => new Date().toLocaleDateString("en-CA");
 const dayPts = s => (s && s.day && s.day.d === today()) ? s.day.p : 0;
-let all = [];
+let all = [], sessions = {}, maxPlays = 3;
+const playsUsed = s => (s && s.plays && s.plays.d === today()) ? s.plays.n : 0;
+const mmss = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
 let me = null, mine = null, perLevel = 20, unsub = null;
 const level = p => Math.max(1, Math.floor(Math.max(0, p) / perLevel) + 1);
 const earnedToday = s => (s && s.daily && s.daily.d === today()) ? s.daily.e : 0;
 
 function show(id) { ["login", "home", "game", "snake"].forEach(x => $(x).classList.toggle("hide", x !== id)); }
 
-onSnapshot(doc(db, COL, "cfg"), s => { if (s.exists() && s.data().perLevel) perLevel = s.data().perLevel; paintHome(); });
+onSnapshot(doc(db, COL, "cfg"), s => {
+  if (s.exists()) { if (s.data().perLevel) perLevel = s.data().perLevel; if (s.data().maxPlays) maxPlays = s.data().maxPlays; }
+  paintHome();
+});
+onSnapshot(doc(db, COL, "session"), s => { sessions = s.exists() ? s.data() : {}; paintHome(); });
+setInterval(() => { if (mine) paintHome(); }, 1000);
 
 function paintHome() {
   if (!mine) return;
@@ -136,6 +146,10 @@ function paintHome() {
   $("next").textContent = (perLevel - into) + " points to the next level";
   $("daily").textContent = "Game points today: " + earnedToday(mine) + " / " + DAILY_CAP;
   const cn = mine.cls || "Unassigned";
+  const left = Math.max(0, maxPlays - playsUsed(mine)), end = sessions[cn] || 0, open = end > Date.now();
+  $("sess").textContent = open ? "🟢 Play time is open: " + mmss(end - Date.now()) + " left" : "🔒 Play time is closed. Wait for your teacher to press Start.";
+  $("left").textContent = "Plays left today: " + left + " / " + maxPlays;
+  $("play").disabled = $("playSnake").disabled = !open || left <= 0;
   const mates = all.filter(x => (x.cls || "Unassigned") === cn)
     .sort((a, b) => dayPts(b) - dayPts(a) || (b.points || 0) - (a.points || 0));
   const k = mates.findIndex(x => x.pin === me) + 1, w = mates[0];
@@ -163,9 +177,23 @@ $("go").onclick = async () => {
 };
 $("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
 $("logout").onclick = () => { if (unsub) unsub(); me = mine = null; show("login"); };
-$("play").onclick = startGame;
-$("playSnake").onclick = startSnake;
-$("again").onclick = startGame;
+async function begin(start) {
+  const cn = mine.cls || "Unassigned";
+  if (!((sessions[cn] || 0) > Date.now())) { alert("Play time is closed. Wait for your teacher to press Start."); renderHome(); return; }
+  let ok = false;
+  try {
+    await runTransaction(db, async tx => {
+      const ref = doc(db, COL, "s_" + me), s = (await tx.get(ref)).data(), used = playsUsed(s);
+      if (used >= maxPlays) return;
+      tx.update(ref, {plays: {d: today(), n: used + 1}});
+      ok = true;
+    });
+  } catch (e) { alert("Connection problem. Try again."); return; }
+  if (ok) start(); else { alert("No plays left today. Come back tomorrow!"); renderHome(); }
+}
+$("play").onclick = () => begin(startGame);
+$("playSnake").onclick = () => begin(startSnake);
+$("again").onclick = () => begin(startGame);
 $("back").onclick = renderHome;
 
 // ---- Runner game ----
@@ -230,26 +258,79 @@ function loop(now) {
   raf = requestAnimationFrame(loop);
 }
 
+const DINO = [
+  "........bbbbbb.",
+  ".......bbbbbbbb",
+  ".......bbebbbbb",
+  ".......bbbbbbbb",
+  ".......bbbbbbb.",
+  ".......bbbb....",
+  "b.....bbbbbbb..",
+  "bb...bbbbbbbbb.",
+  "bbb.bbbbbbbbbb.",
+  ".bbbbbbbbbbbb..",
+  "..bbbbbbbbbbb..",
+  "...yyyyyyyyy...",
+  "....bbbbbbb...."
+];
+const LEGS = [
+  [".....bb..bb....", ".....bb..bb....", ".....bbb.bbb..."],
+  [".....bb..bb....", ".....bb........", ".....bbb......."],
+  [".....bb..bb....", "........bb.....", "........bbb...."]
+];
+function sprite(rows, x, y, pw, ph) {
+  rows.forEach((r, j) => {
+    for (let i = 0; i < r.length; i++) {
+      const c = r[i]; if (c === ".") continue;
+      ctx.fillStyle = c === "y" ? "#ffc83d" : c === "e" ? "#fff" : "#6d28d9";
+      ctx.fillRect(x + i * pw, y + j * ph, Math.ceil(pw), Math.ceil(ph));
+    }
+  });
+}
+function crr(x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); ctx.fill(); }
+
 function draw(p) {
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "#fffaf0"; ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = "#24143f"; ctx.fillRect(0, GROUND, W, 2);
-  // player: blocky runner
-  ctx.fillStyle = "#5b2bd6";
-  ctx.fillRect(p.x, p.y + 6, p.w, p.h - 6);            // body
-  ctx.fillRect(p.x + 12, p.y, 16, 12);                 // head
-  ctx.fillStyle = "#fff"; ctx.fillRect(p.x + 21, p.y + 3, 4, 4);
-  ctx.fillStyle = "#5b2bd6";
-  const step = Math.floor(run.f / 6) % 2;
-  if (p.h > 20) { ctx.fillRect(p.x + 4 + (step ? 0 : 8), p.y + p.h - 2, 6, 4); }
-  // obstacles
+  const off = run.dist;
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND);
+  g.addColorStop(0, "#ede4ff"); g.addColorStop(1, "#ffe9c2");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#ffc83d"; ctx.beginPath(); ctx.arc(520, 46, 22, 0, 7); ctx.fill();
+  [[0.15, 38, "#d9c9fb", 80], [0.3, 26, "#c4aef5", 55]].forEach(([sp, amp, col, wl]) => {
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, GROUND);
+    for (let x = 0; x <= W; x += 10) ctx.lineTo(x, GROUND - 12 - amp * Math.abs(Math.sin((x + off * sp) / wl)));
+    ctx.lineTo(W, GROUND); ctx.fill();
+  });
+  ctx.fillStyle = "rgba(255,255,255,.85)";
+  [[80, 40], [260, 28], [430, 62]].forEach(([cx, cy], i) => {
+    const m = W + 80, x = (((cx - off * 0.4 * (1 + i * 0.1)) % m) + m) % m - 40;
+    ctx.beginPath(); ctx.arc(x, cy, 10, 0, 7); ctx.arc(x + 12, cy - 5, 13, 0, 7); ctx.arc(x + 26, cy, 10, 0, 7); ctx.fill();
+  });
+  ctx.fillStyle = "#ece3ff"; ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillStyle = "#24143f"; ctx.fillRect(0, GROUND, W, 3);
+  ctx.fillStyle = "#8b5cf6";
+  for (let x = -(off % 40); x < W; x += 40) ctx.fillRect(x, GROUND + 10, 12, 2);
+  for (let x = -((off * 1.5) % 70); x < W; x += 70) ctx.fillRect(x + 20, GROUND + 22, 6, 2);
+
+  const air = run.y < GROUND - 34 - 0.5, duckNow = p.h === 20;
+  const legs = air ? LEGS[0] : LEGS[1 + (Math.floor(run.f / 6) % 2)];
+  ctx.fillStyle = "rgba(36,20,63,.15)"; ctx.beginPath(); ctx.ellipse(p.x + 15, GROUND + 3, air ? 11 : 17, 3, 0, 0, 7); ctx.fill();
+  if (duckNow) sprite(DINO.concat(legs), p.x - 4, p.y, 2.4, 1.28); else sprite(DINO.concat(legs), p.x - 1, p.y + 1, 2, 2);
+
   run.obs.forEach(o => {
     if (o.t === "cactus") {
-      ctx.fillStyle = "#3b1a8a";
-      for (let i = 0; i < o.w / 14; i++) { ctx.fillRect(o.x + i * 14 + 4, o.y, 6, o.h); ctx.fillRect(o.x + i * 14, o.y + 8, 14, 5); }
+      for (let i = 0; i < o.w / 14; i++) {
+        const bx = o.x + i * 14, h = o.h - (i % 2) * 6, top = o.y + (o.h - h);
+        ctx.fillStyle = "#4c1d95";
+        crr(bx + 4, top, 6, h, 3); crr(bx, top + 10, 6, 4, 2); crr(bx, top + 4, 4, 10, 2);
+        crr(bx + 8, top + 14, 6, 4, 2); crr(bx + 10, top + 8, 4, 10, 2);
+        ctx.fillStyle = "#7c3aed"; ctx.fillRect(bx + 5, top + 3, 2, h - 6);
+      }
     } else {
-      ctx.fillStyle = "#e6a800"; ctx.fillRect(o.x, o.y + 4, o.w, 8);
-      ctx.fillRect(o.x + (Math.floor(run.f / 8) % 2 ? 6 : 12), o.y - 2 + (Math.floor(run.f / 8) % 2 ? 0 : 10), 12, 6);
+      const flap = Math.floor(run.f / 8) % 2;
+      ctx.fillStyle = "#f5b400"; crr(o.x, o.y + 3, o.w, 10, 5);
+      ctx.fillStyle = "#ffc83d"; ctx.beginPath(); ctx.moveTo(o.x, o.y + 6); ctx.lineTo(o.x - 9, o.y + 9); ctx.lineTo(o.x, o.y + 12); ctx.fill();
+      ctx.fillStyle = "#24143f"; ctx.fillRect(o.x + 6, o.y + 6, 3, 3);
+      ctx.fillStyle = "#e69a00"; ctx.beginPath(); ctx.moveTo(o.x + 12, o.y + 6); ctx.lineTo(o.x + 22, o.y + 6 + (flap ? -12 : 10)); ctx.lineTo(o.x + 27, o.y + 6); ctx.fill();
     }
   });
 }
@@ -342,7 +423,7 @@ sk.addEventListener("pointerup", e => {
   if (Math.abs(dx) > Math.abs(dy)) turn(Math.sign(dx), 0); else turn(0, Math.sign(dy));
 });
 document.querySelectorAll(".dpad button").forEach(b => b.onclick = () => { const [x, y] = b.dataset.d.split(",").map(Number); turn(x, y); });
-$("sAgain").onclick = startSnake;
+$("sAgain").onclick = () => begin(startSnake);
 $("sBack").onclick = renderHome;
 
 show("login");
